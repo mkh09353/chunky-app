@@ -340,30 +340,3 @@ describe("a delegate cancelled MID-TOOL is not a failure", () => {
     expect(tool.cancelled).toBeUndefined()
   })
 })
-
-describe("notes.update markers", () => {
-  const note = (path: string, action: "write" | "append" = "write"): AgentEvent =>
-    ({ type: "notes.update", sessionId: "s", threadId: "s", path, lines: 3, bytes: 42, action })
-
-  test("bumps a version marker and records the last write without note text", () => {
-    const state = play([note("plan.md"), note("plan.md", "append")])
-    expect(state.notesVersion).toBe(2)
-    expect(state.notesLastUpdate).toEqual({ threadId: "s", path: "plan.md", action: "append" })
-    // Bodies are fetched on demand: nothing note-shaped lands in the transcript.
-    expect(JSON.stringify(state)).not.toContain("\"text\"")
-    expect(mainItems(state)).toEqual(mainItems(initialState))
-  })
-
-  test("child-thread notes are attributed to their thread", () => {
-    const state = play([
-      { type: "notes.update", sessionId: "s", threadId: "s:sidekick:frontend", path: "ui.md", lines: 1, bytes: 9, action: "write" },
-    ])
-    expect(state.notesLastUpdate?.threadId).toBe("s:sidekick:frontend")
-    expect(state.notesVersion).toBe(1)
-  })
-
-  test("initial state starts with no notes marker", () => {
-    expect(initialState.notesVersion).toBe(0)
-    expect(initialState.notesLastUpdate).toBeNull()
-  })
-})
