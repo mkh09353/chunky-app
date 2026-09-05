@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import {
   fetchSessionHistory,
+  fetchSessionNotes,
   fetchSessionTodos,
   SessionHistoryRewritten,
   SessionHistoryUnsupported,
@@ -51,5 +52,29 @@ describe("fetchSessionHistory", () => {
     expect(await fetchSessionTodos("http://x/", "s")).toEqual([
       { id: "1", content: "verify", status: "pending" },
     ])
+  })
+})
+
+describe("fetchSessionNotes", () => {
+  test("reads persistent notes from ROUTES.notes", async () => {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      expect(String(input)).toBe("http://x/api/sessions/s/notes")
+      return Response.json([
+        { threadId: "s", path: "plan.md", bytes: 12, lines: 2, updatedAt: 5, text: "hi" },
+      ])
+    }) as unknown as typeof fetch
+    expect(await fetchSessionNotes("http://x/", "s")).toEqual([
+      { threadId: "s", path: "plan.md", bytes: 12, lines: 2, updatedAt: 5, text: "hi" },
+    ])
+  })
+
+  test("older servers without the route yield an empty list", async () => {
+    globalThis.fetch = (async () => new Response(null, { status: 404 })) as unknown as typeof fetch
+    expect(await fetchSessionNotes("http://x", "s")).toEqual([])
+  })
+
+  test("other failures throw", async () => {
+    globalThis.fetch = (async () => new Response(null, { status: 500 })) as unknown as typeof fetch
+    await expect(fetchSessionNotes("http://x", "s")).rejects.toThrow(/session notes failed/)
   })
 })

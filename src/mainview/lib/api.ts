@@ -356,6 +356,28 @@ export async function fetchSessionTodos(baseUrl: string, sessionId: string): Pro
   return await res.json() as TodoSnapshot[]
 }
 
+/** One virtual note file the model keeps for a thread. `threadId === sessionId`
+ *  means the lead agent; other ids are sidekick/child threads. */
+export interface SessionNote {
+  threadId: string
+  path: string
+  bytes: number
+  lines: number
+  updatedAt: number
+  text: string
+}
+
+/** Persistent model notes for a session, newest first. Read-only: the renderer
+ *  never writes notes. Older servers without the route return an empty list so
+ *  the panel simply stays hidden. */
+export async function fetchSessionNotes(baseUrl: string, sessionId: string): Promise<SessionNote[]> {
+  const res = await fetch(baseUrl.replace(/\/$/, "") + ROUTES.notes(sessionId))
+  if (res.status === 404) return []
+  if (!res.ok) throw new Error(`session notes failed (${res.status})`)
+  const body = await res.json() as SessionNote[] | null
+  return Array.isArray(body) ? body : []
+}
+
 /**
  * Subscribe to server-pushed session summaries (ROUTES.sessionStream).
  *

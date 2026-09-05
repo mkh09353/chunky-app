@@ -109,6 +109,11 @@ export interface TranscriptState {
   queue: { entries: QueueEntry[]; running: boolean }
   /** Live plan/checklist for this session (todos.update). */
   todos: TodoSnapshot[]
+  /** Bumped on every `notes.update`. The NotesPanel watches this and re-fetches
+   *  ROUTES.notes — note bodies are deliberately NOT kept in transcript state. */
+  notesVersion: number
+  /** Marker for the most recent note write, for chrome only (no body). */
+  notesLastUpdate: { threadId: string; path: string; action: "write" | "append" } | null
   /** Background tasks / monitors currently running (background.changed). */
   background: { tasks: number; monitors: number }
   /** Latest provider usage snapshot (usage.update); null until first turn. */
@@ -130,6 +135,8 @@ export const initialState: TranscriptState = {
   status: "idle",
   queue: { entries: [], running: false },
   todos: [],
+  notesVersion: 0,
+  notesLastUpdate: null,
   background: { tasks: 0, monitors: 0 },
   usage: null,
   compacted: 0,
@@ -445,6 +452,15 @@ export function reduce(state: TranscriptState, ev: AgentEvent): TranscriptState 
     case "todos.update":
       // Live plan/checklist snapshot for the Todos panel.
       return { ...state, todos: ev.todos }
+
+    case "notes.update":
+      // Lightweight marker only: the panel fetches note text on demand so a
+      // long-lived session never carries note bodies in transcript state.
+      return {
+        ...state,
+        notesVersion: state.notesVersion + 1,
+        notesLastUpdate: { threadId: ev.threadId, path: ev.path, action: ev.action },
+      }
 
     case "context.compacted":
       // Older model context replaced by a summary: drop an inline notice where

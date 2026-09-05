@@ -30,6 +30,7 @@ import type { OnboardingResponse } from "./lib/configApi"
 import { ContextMeter } from "./components/ContextMeter"
 import { QueueChips } from "./components/QueueChips"
 import { ActiveWorkersStrip } from "./components/ActiveWorkersStrip"
+import { NotesPanel } from "./components/NotesPanel"
 import { TodosPanel } from "./components/TodosPanel"
 import { loadTerminalsOpen, TerminalDrawer } from "./components/TerminalDrawer"
 import { GitToolbar } from "./components/GitPanel"
@@ -1061,6 +1062,17 @@ export function App() {
 
   // Session-scoped rich data lives on TranscriptState (auto-resets on switch).
   const liveTodos = live ? transcript.todos : []
+  // Notes bodies are fetched on demand by NotesPanel; the transcript only
+  // carries this version marker (bumped by `notes.update`).
+  const liveNotesVersion = live ? transcript.notesVersion : 0
+  const liveThreadTitles = useMemo(() => {
+    const titles: Record<string, string> = {}
+    for (const id of transcript.order) {
+      const title = transcript.threads[id]?.title
+      if (title) titles[id] = title
+    }
+    return titles
+  }, [transcript.order, transcript.threads])
   const liveUsage = live ? transcript.usage : null
   const liveCompacted = live ? transcript.compacted : 0
   const liveQueue = live ? transcript.queue.entries : []
@@ -3492,6 +3504,12 @@ export function App() {
                   onDismiss={dismissFireNudge}
                 />
                 <TodosPanel todos={liveTodos} />
+                <NotesPanel
+                  baseUrl={live && connectionState === "connected" ? config?.baseUrl ?? null : null}
+                  sessionId={sessionId}
+                  notesVersion={liveNotesVersion}
+                  threadTitles={liveThreadTitles}
+                />
                 <QueueChips
                   entries={liveQueue}
                   running={streaming}
