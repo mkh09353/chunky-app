@@ -34,7 +34,15 @@ export type Item =
       output?: string
       progress?: string
     }
-  | { kind: "error"; text: string }
+  | {
+      kind: "error"
+      text: string
+      /** Server tag for an actionable failure. "provider-auth" = the provider's
+       *  sign-in is expired/missing, and `provider` says which one to log back
+       *  into. Absent on older servers, which is an untagged error as before. */
+      code?: "provider-auth"
+      provider?: string
+    }
   | {
       kind: "cache-warning"
       reason: "idle" | "model-switch"
@@ -372,7 +380,17 @@ function reduceItems(items: Item[], ev: AgentEvent): Item[] {
       )
 
     case "error":
-      return [...items, { kind: "error", text: ev.message }]
+      // `code`/`provider` are carried verbatim: this is an ordinary error event
+      // with two extra fields, so replay and compaction keep it unchanged.
+      return [
+        ...items,
+        {
+          kind: "error",
+          text: ev.message,
+          ...(ev.code ? { code: ev.code } : {}),
+          ...(ev.provider ? { provider: ev.provider } : {}),
+        },
+      ]
 
     default:
       return items

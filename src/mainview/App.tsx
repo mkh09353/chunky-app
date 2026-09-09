@@ -19,6 +19,10 @@ import {
   OnboardingWizard,
 } from "./components/settings/OnboardingWizard"
 import { FireNudge } from "./components/FireNudge"
+import { ProviderAuthBanner } from "./components/ProviderAuthBanner"
+import { useProviderAuthStatus } from "./hooks/useProviderAuthStatus"
+import { providerAuthErrorSignal } from "./lib/providerAuth"
+import { ProviderAuthProvider } from "./lib/providerAuthContext"
 import {
   fireNudgeCopy,
   fireNudgeMode,
@@ -693,6 +697,25 @@ export function App() {
     () => (live && sessionId ? (sessionModelSel[sessionId] ?? modelSel) : modelSel),
     [live, sessionId, sessionModelSel, modelSel],
   )
+
+  // ---- Provider sign-in (composer banner + transcript notice) ----
+  // The provider that would ACTUALLY run this session: the effective executor
+  // selection (its own pin when it has one, else the global default), which is
+  // not necessarily the server's "active" provider.
+  const authProvider = live ? (effectiveModelSel?.provider ?? null) : null
+  // A tagged provider-auth error in the attached transcript is the one signal
+  // that must refresh immediately; derived from the existing transcript state
+  // rather than a second subscription.
+  const providerAuthError = useMemo(
+    () => providerAuthErrorSignal(mainItems(transcript), authProvider),
+    [transcript, authProvider],
+  )
+  const providerAuth = useProviderAuthStatus({
+    enabled: live,
+    provider: authProvider,
+    connectionKey: config?.baseUrl ?? null,
+    errorSignal: providerAuthError,
+  })
 
   const uiModels = useMemo(() => {
     if (!live) return MODELS
@@ -2612,6 +2635,20 @@ export function App() {
     setSettingsOpen(true)
   }, [])
 
+  /** What a `provider-auth` notice inside the transcript may do: the same login
+   *  flow the composer banner runs, never a second one. */
+  const providerAuthAction = useMemo(
+    () => ({
+      provider: providerAuth.provider,
+      label: providerAuth.label,
+      needsLogin: providerAuth.needsLogin,
+      busy: providerAuth.login?.polling === true,
+      onLogin: providerAuth.logIn,
+      onOpenSettings: () => openSettingsAt("providers"),
+    }),
+    [providerAuth, openSettingsAt],
+  )
+
   /** Apply a saved mode server-side, then re-read the model/provider UI state. */
   const applyModeByName = useCallback(
     async (name: string) => {
@@ -3444,6 +3481,10 @@ export function App() {
                   own workspace (falling back to the open repo), so clicking
                   `src/a.ts` opens the right checkout. */}
               <FileLinkProvider cwd={gitCwd} enabled={activeRepoId !== null ? undefined : false}>
+                {/* One provider-auth controller for the whole chat: the notice
+                    inside a transcript error and the banner above the composer
+                    drive the same login flow. */}
+                <ProviderAuthProvider value={providerAuthAction}>
                 <ChatView
                   thread={activeThread}
                   streamingId={liveStreamingId}
@@ -3473,6 +3514,7 @@ export function App() {
                       }
                     : {})}
                 />
+                </ProviderAuthProvider>
               </FileLinkProvider>
               {(transcript.background.tasks > 0 || transcript.background.monitors > 0) && <div className="px-5 pb-1 text-center text-[11px] text-muted-foreground">Background: {transcript.background.tasks} task{transcript.background.tasks === 1 ? "" : "s"} · {transcript.background.monitors} monitor{transcript.background.monitors === 1 ? "" : "s"}</div>}
               <TerminalDrawer
@@ -3483,6 +3525,9 @@ export function App() {
                 resolvedTheme={resolved}
               />
               <div className="flex flex-col gap-2">
+                {/* Sign-in trouble on the provider that would run this session:
+                    said here, next to the composer, BEFORE a send fails. */}
+                <ProviderAuthBanner auth={providerAuth} onOpenSettings={() => openSettingsAt("providers")} />
                 {/* Off the recommended pairing? One quiet row back onto it. */}
                 <FireNudge
                   mode={fireMode}

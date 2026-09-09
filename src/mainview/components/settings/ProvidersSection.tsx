@@ -42,12 +42,23 @@ import {
 /**
  * Whether the card offers the OAuth actions (re-authenticate / disconnect).
  *
- * The server does not report a "has a login flow" capability on /api/providers,
- * but every provider with one is a subscription provider (anthropic, codex,
+ * Newer servers state it outright (`auth.canLogin`). Older ones report no such
+ * capability on /api/providers, and the heuristic stays as the fallback: every
+ * provider with a login flow is a subscription provider (anthropic, codex,
  * grok); metered and custom providers authenticate with a stored key instead.
+ * (listProviders synthesizes exactly that heuristic into `auth` for an old
+ * server, so this reads the same answer either way.)
  */
 function isOAuthProvider(p: ProviderInfo): boolean {
-  return p.custom !== true && p.billing === "subscription"
+  return p.auth.canLogin === true
+}
+
+/** Badge wording: a VERIFIED expiry is a different problem from "never logged
+ *  in", and only the former needs "your session ran out". */
+function readinessLabel(p: ProviderInfo): string {
+  if (p.auth.state === "expired") return "Session expired"
+  if (p.ready) return "Ready"
+  return "Not logged in"
 }
 
 /**
@@ -126,10 +137,13 @@ export function ProvidersSection({ onSetupProviderChat }: { onSetupProviderChat?
   }, [])
 
   const handleLogin = useCallback(
-    async (provider: string, reauth = false) => {
+    async (provider: string, reauth = false, verifyWithProbe = false) => {
       setActionError(null)
       clearTest(provider)
-      await startLogin(provider, { reauth })
+      // A VERIFIED failure (expired) is remembered by the server until a real
+      // probe says otherwise, so the cached status would never flip on its own
+      // and the flow would sit there until it timed out.
+      await startLogin(provider, { reauth, verifyWithProbe })
     },
     [startLogin, clearTest],
   )
@@ -251,10 +265,15 @@ export function ProvidersSection({ onSetupProviderChat }: { onSetupProviderChat?
                       </Badge>
                     )}
                     {p.custom && <Badge tone="muted">Custom</Badge>}
-                    <Badge tone={p.ready ? "success" : "warning"}>
-                      {p.ready ? "Ready" : "Not logged in"}
-                    </Badge>
+                    <Badge tone={p.ready ? "success" : "warning"}>{readinessLabel(p)}</Badge>
                   </div>
+                  {/* Why it isn't usable, in the server's own words ("OAuth
+                      session expired and could not be refreshed"). */}
+                  {!p.ready && p.auth.detail && (
+                    <span className="min-w-0 whitespace-pre-wrap break-words text-[11.5px] text-muted-foreground">
+                      {p.auth.detail}
+                    </span>
+                  )}
                   {p.billing && (
                     <span className="text-[11.5px] text-muted-foreground">Billing: {p.billing}</span>
                   )}
@@ -266,7 +285,7 @@ export function ProvidersSection({ onSetupProviderChat }: { onSetupProviderChat?
                       size="sm"
                       className={LOGIN_SLOT}
                       disabled={login?.provider === p.id && login.polling}
-                      onClick={() => void handleLogin(p.id)}
+                      onClick={() => void handleLogin(p.id, false, p.auth.state === "expired" || p.auth.state === "unknown")}
                     >
                       {login?.provider === p.id && login.polling ? <Spinner /> : "Log in"}
                     </Button>

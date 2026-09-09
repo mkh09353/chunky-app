@@ -11,6 +11,9 @@ import {
   UNSUPPORTED_LOGOUT,
   UNSUPPORTED_PROVIDER_KEY,
   UNSUPPORTED_TEST,
+  normalizeAuthStatus,
+  normalizeProviderAuth,
+  normalizeProviderRow,
   normalizeSessionAgentConfig,
   type AuthRouteTable,
 } from "./configApi"
@@ -135,4 +138,79 @@ test("global session agent config is explicitly unpinned", () => {
   })
   expect(normalized.selection.pinned).toBe(false)
   expect(normalized.activeMode).toBeNull()
+})
+
+// ---- Provider auth state -------------------------------------------------
+// The composer banner acts on `auth`, so a server that doesn't send one must
+// still produce a state the banner can reason about — and must never produce a
+// "log in" affordance for a provider that has no login flow.
+
+test("a wire auth block is carried through verbatim", () => {
+  expect(
+    normalizeProviderAuth(
+      { state: "expired", detail: "OAuth session expired", checkedAt: 42, canLogin: true },
+      { ready: true, billing: "subscription" },
+    ),
+  ).toEqual({ state: "expired", detail: "OAuth session expired", checkedAt: 42, canLogin: true })
+})
+
+test("an auth-less (older) server synthesizes state from ready + the billing heuristic", () => {
+  expect(normalizeProviderAuth(undefined, { ready: true, billing: "subscription" })).toEqual({
+    state: "ok",
+    canLogin: true,
+  })
+  expect(normalizeProviderAuth(undefined, { ready: false, billing: "subscription" })).toEqual({
+    state: "missing",
+    canLogin: true,
+  })
+  // Metered and custom providers authenticate with a stored key: no login flow.
+  expect(normalizeProviderAuth(undefined, { ready: false, billing: "metered" })).toEqual({
+    state: "missing",
+    canLogin: false,
+  })
+  expect(
+    normalizeProviderAuth(undefined, { ready: false, billing: "subscription", custom: true }),
+  ).toEqual({ state: "missing", canLogin: false })
+})
+
+test("a garbage/partial auth block falls back rather than inventing a state", () => {
+  expect(normalizeProviderAuth({ state: "weird" }, { ready: true, billing: "subscription" })).toEqual({
+    state: "ok",
+    canLogin: true,
+  })
+  expect(normalizeProviderAuth(null, { ready: true, canLogin: false })).toEqual({
+    state: "ok",
+    canLogin: false,
+  })
+})
+
+test("provider rows normalize with and without auth", () => {
+  const modern = normalizeProviderRow({
+    id: "anthropic",
+    label: "Anthropic",
+    billing: "subscription",
+    ready: false,
+    active: true,
+    auth: { state: "expired", canLogin: true, detail: "expired" },
+  })
+  expect(modern.auth.state).toBe("expired")
+  expect(modern.ready).toBe(false)
+
+  const legacy = normalizeProviderRow({ id: "codex", label: "Codex", billing: "subscription", ready: true })
+  expect(legacy.auth).toEqual({ state: "ok", canLogin: true })
+})
+
+test("auth status keeps the old ready/authorized/error contract", () => {
+  // Modern server.
+  expect(normalizeAuthStatus({ ready: true, auth: { state: "ok", canLogin: true } })).toEqual({
+    ready: true,
+    auth: { state: "ok", canLogin: true },
+  })
+  // Old server: `authorized` meant ready, and `error` ended the login poll.
+  const old = normalizeAuthStatus({ state: "authorized" })
+  expect(old.ready).toBe(true)
+  expect(old.auth.state).toBe("ok")
+  const failed = normalizeAuthStatus({ ready: false, error: "denied" })
+  expect(failed.error).toBe("denied")
+  expect(failed.auth.state).toBe("missing")
 })

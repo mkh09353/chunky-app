@@ -204,6 +204,20 @@ export function itemsToMessages(
       }
       case "error": {
         flushAssistant()
+        // A tagged provider-auth failure is not prose the model produced: it is
+        // an actionable notice with its own row (icon + "Log in"), so it keeps
+        // the raw message and carries the provider instead of being wrapped in
+        // "**Error:**" markdown.
+        if (it.code === "provider-auth" && it.provider) {
+          messages.push({
+            id: nextId(),
+            role: "assistant",
+            model: modelName,
+            blocks: [{ type: "text", content: it.text }],
+            providerAuth: { provider: it.provider },
+          })
+          break
+        }
         messages.push({
           id: nextId(),
           role: "assistant",

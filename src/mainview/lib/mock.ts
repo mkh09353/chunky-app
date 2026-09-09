@@ -99,6 +99,10 @@ export interface Message {
    *  wire item is still a user item; this only says "render it as a notice,
    *  attributed to `from`", never as a "You" bubble. */
   notice?: { from: string }
+  /** A `provider-auth` error event (the provider's sign-in is expired/missing).
+   *  Rendered as a compact actionable notice with a "Log in" button instead of
+   *  an assistant bubble; `provider` is the provider id to re-authenticate. */
+  providerAuth?: { provider: string }
   /** Optimistic user row: posted, not yet echoed by the server. Renderer-side
    *  presentation only — see lib/pendingSends.ts. */
   sending?: boolean
