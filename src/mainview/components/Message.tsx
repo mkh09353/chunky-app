@@ -1,3 +1,4 @@
+import { ArtifactCard } from "./ArtifactCard"
 import {
   Bell,
   Bot,
@@ -722,6 +723,7 @@ export function MessageView({
     setTimeout(() => setCopied(false), 1400)
   }
 
+  if (message.artifact) return <ArtifactCard artifact={message.artifact} />
   if (message.task) return <TaskCard task={message.task} />
   if (message.personaUpdate) return <TranscriptPersonaUpdate update={message.personaUpdate} />
 

@@ -71,45 +71,36 @@ export function sanitizePaneUrl(raw: unknown): string | undefined {
   }
 }
 
-async function hostsPane(
+async function findPaneTarget(
   port: number,
   paneUrl: string,
   fetchImpl: typeof fetch,
   timeoutMs: number,
-): Promise<boolean> {
+): Promise<{ port: number; targetId: string } | null> {
   try {
     const res = await fetchImpl(`http://127.0.0.1:${port}/json/list`, {
       signal: AbortSignal.timeout(timeoutMs),
     })
-    if (!res.ok) return false
-    const targets: unknown = await res.json()
-    if (!Array.isArray(targets)) return false
-    return targets.some((entry) => {
-      if (!entry || typeof entry !== "object") return false
-      const { url, webSocketDebuggerUrl } = entry as { url?: unknown; webSocketDebuggerUrl?: unknown }
-      return (
-        typeof url === "string" &&
-        typeof webSocketDebuggerUrl === "string" &&
-        sameTarget(url, paneUrl)
-      )
-    })
+    if (!res.ok) return null
+    const entries: unknown = await res.json()
+    if (!Array.isArray(entries)) return null
+    const targets = entries.filter((entry): entry is { id: string; url: string } =>
+      entry?.type === "page" && typeof entry.id === "string" && typeof entry.url === "string" &&
+      typeof entry.webSocketDebuggerUrl === "string")
+    const exact = targets.filter(({ url }) => url === paneUrl)
+    const eligible = exact.length ? exact : targets.filter(({ url }) => sameTarget(url, paneUrl))
+    return eligible.length === 1 ? { port, targetId: eligible[0]!.id } : null
   } catch {
-    return false
+    return null
   }
 }
 
-/** The lowest port in Electrobun's range whose CDP listener owns our pane. */
-async function findCdpPort(
-  paneUrl: string,
-  fetchImpl: typeof fetch,
-  timeoutMs: number,
-): Promise<number | null> {
-  const ports: number[] = []
-  for (let port = CDP_FIRST_PORT; port <= CDP_LAST_PORT; port += 1) ports.push(port)
-  const hits = await Promise.all(
-    ports.map(async (port) => ((await hostsPane(port, paneUrl, fetchImpl, timeoutMs)) ? port : null)),
-  )
-  return hits.find((port): port is number => port != null) ?? null
+/** Find the pane by URL. An ambiguous match leaves CDP disabled. */
+async function findCdpTarget(paneUrl: string, fetchImpl: typeof fetch, timeoutMs: number) {
+  const probes = Array.from({ length: CDP_LAST_PORT - CDP_FIRST_PORT + 1 }, (_, i) =>
+    findPaneTarget(CDP_FIRST_PORT + i, paneUrl, fetchImpl, timeoutMs))
+  const hits = (await Promise.all(probes)).filter((target) => target != null)
+  return hits.length === 1 ? hits[0]! : null
 }
 
 /**
@@ -128,7 +119,7 @@ export function createAppBrowserResolver(deps: AppBrowserDeps): (paneUrl?: strin
   let reserved: Promise<number> | null = null
   // The native side picks the CDP port once per process, so one successful
   // discovery is final — later announcements must not re-probe.
-  let verifiedPort: number | null = null
+  let verifiedTarget: { port: number; targetId: string } | null = null
 
   return async function resolve(paneUrl?: string): Promise<AppBrowserTarget> {
     renderers ??= deps.availableRenderers().then(
@@ -139,8 +130,8 @@ export function createAppBrowserResolver(deps: AppBrowserDeps): (paneUrl?: strin
 
     if (cef) {
       const url = sanitizePaneUrl(paneUrl)
-      if (verifiedPort == null && url) verifiedPort = await findCdpPort(url, fetchImpl, timeoutMs)
-      if (verifiedPort != null) return { cdpPort: verifiedPort, renderer: "cef", debuggable: true }
+      if (verifiedTarget == null && url) verifiedTarget = await findCdpTarget(url, fetchImpl, timeoutMs)
+      if (verifiedTarget) return { cdpPort: verifiedTarget.port, targetId: verifiedTarget.targetId, renderer: "cef", debuggable: true }
     }
 
     reserved ??= freePort()

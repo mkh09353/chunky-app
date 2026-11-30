@@ -7,6 +7,7 @@ import type {
   MessageEndReason,
   OrchestrationTask,
   PersonaUpdate,
+  PreviewsEvent,
   QueueEntry,
   TodoSnapshot,
   UsageDelta,
@@ -21,6 +22,7 @@ export const PORTS_CHANGED = "ports.changed" satisfies AgentEvent["type"]
 export type Item =
   | { kind: "task"; task: OrchestrationTask }
   | { kind: "persona-update"; update: PersonaUpdate }
+  | { kind: "artifact"; event: PreviewsEvent }
   | { kind: "user"; text: string; from?: string; interjection?: boolean; imageCount?: number }
   | { kind: "assistant"; text: string; streaming: boolean; endReason?: MessageEndReason }
   | { kind: "reasoning"; text: string; streaming: boolean }
@@ -455,6 +457,18 @@ export function reduce(state: TranscriptState, ev: AgentEvent): TranscriptState 
           ? items
           : [...items, { kind: "persona-update", update: ev.update }],
       )
+
+    case "artifact.html":
+    case "artifact.video":
+      return updateThreadItems(state, MAIN, (items) => {
+        const index = items.findIndex((item) => item.kind === "artifact" && item.event.artifactId === ev.artifactId)
+        if (index < 0) return [...items, { kind: "artifact", event: ev }]
+        const previous = items[index]
+        if (previous?.kind !== "artifact" || previous.event.version >= ev.version) return items
+        const next = [...items]
+        next[index] = { kind: "artifact", event: ev }
+        return next
+      })
 
     case "harness.session":
       return state

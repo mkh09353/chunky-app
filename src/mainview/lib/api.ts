@@ -113,6 +113,7 @@ const DEFAULT_CONFIG: AppConfig = {
 }
 
 let fetchInstalled = false
+let viteProxyEnabled = false
 // Held separately from the wrapper so re-resolving onto another server can swap
 // the credential without stacking a second fetch wrapper.
 let authToken: string | undefined
@@ -120,12 +121,16 @@ let authToken: string | undefined
 /** Install a once-only fetch wrapper that attaches the bearer token. Never logs it. */
 function installAuthFetch(token?: string): void {
   if (token) authToken = token
-  if (fetchInstalled || !authToken) return
+  if (fetchInstalled || (!authToken && !viteProxyEnabled)) return
   fetchInstalled = true
   const original = globalThis.fetch
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-    const headers = new Headers(init?.headers)
-    if (authToken && !headers.has("Authorization")) {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+    const proxyUrl = viteProxyEnabled ? new URL(url, window.location.href) : undefined
+    if (proxyUrl && proxyUrl.origin === window.location.origin && proxyUrl.pathname.startsWith("/chunky-api/")) {
+      headers.set("X-Chunky-Dev-Request", "1")
+    } else if (authToken && !headers.has("Authorization")) {
       headers.set("Authorization", `Bearer ${authToken}`)
     }
     return original(input, { ...init, headers })
@@ -180,6 +185,8 @@ export async function fetchServerRetiring(baseUrl: string): Promise<boolean> {
 
 
 function withViteProxy(config: AppConfig): AppConfig {
+  viteProxyEnabled = true
+  installAuthFetch()
   return {
     ...config,
     connectionSource: "vite-proxy",

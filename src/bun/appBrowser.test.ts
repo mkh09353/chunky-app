@@ -19,7 +19,9 @@ function cdp(hosts: Record<number, { url: string; webSocketDebuggerUrl?: string 
     if (!targets) throw new Error("connection refused")
     return new Response(
       JSON.stringify(
-        targets.map((t) => ({
+        targets.map((t, i) => ({
+          id: `pane-${i}`,
+          type: "page",
           url: t.url,
           webSocketDebuggerUrl: t.webSocketDebuggerUrl ?? `ws://127.0.0.1:${url.port}/devtools/page/x`,
         })),
@@ -54,7 +56,7 @@ test("CEF build discovers the port whose CDP listener owns the pane", async () =
       fetch: cdp({ 9222: [{ url: "https://someone-elses-chrome.example/" }], 9224: [{ url: PANE_URL }] }),
     }),
   )
-  expect(await resolve(PANE_URL)).toEqual({ cdpPort: 9224, renderer: "cef", debuggable: true })
+  expect(await resolve(PANE_URL)).toEqual({ cdpPort: 9224, targetId: "pane-0", renderer: "cef", debuggable: true })
 })
 
 test("a foreign CDP listener is never announced as ours", async () => {

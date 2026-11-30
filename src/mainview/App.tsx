@@ -48,6 +48,7 @@ import { PrWidget } from "./components/PrWidget"
 import { PrPanel } from "./components/PrPanel"
 import { SidekickPicker } from "./components/SidekickPicker"
 import { BrowserPane } from "./components/BrowserPane"
+import { ArtifactContext } from "./components/ArtifactCard"
 import { ZooWorkspace } from "./components/zoo/ZooWorkspace"
 import { RepoFilesPane } from "./components/RepoFilesPane"
 import { ExternalLinkMenu } from "./components/ExternalLinkMenu"
@@ -3469,6 +3470,7 @@ export function App() {
   return (
     <TooltipProvider delay={300}>
       <OrchestrationContext.Provider value={orchestration}>
+      <ArtifactContext.Provider value={{ baseUrl: config?.baseUrl ?? "", colorScheme: resolved }}>
       <div className="shell-chrome chunky-aurora flex h-screen w-screen overflow-hidden">
         {/* Far-left edge: the cross-repository overview. Fixed-position, so it
             sits outside the flex row and never shifts the layout. */}
@@ -3905,6 +3907,7 @@ export function App() {
           <DialogFooter>{dialog !== "stats" && dialog !== "incognito" && <Button onClick={() => void runDialog()} disabled={(dialog === "rewind" && !selectedRewind) || (dialog === "rename" && !dialogText.trim())}>{dialog === "rewind" ? "Confirm restore" : dialog === "goal" ? "Start goal" : dialog === "ship" ? "Ship it" : "Continue"}</Button>}</DialogFooter>
         </DialogPopup></Dialog>
       </div>
+      </ArtifactContext.Provider>
       </OrchestrationContext.Provider>
     </TooltipProvider>
   )
