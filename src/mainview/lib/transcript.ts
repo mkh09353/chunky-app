@@ -6,6 +6,7 @@ import type {
   ListeningPort,
   MessageEndReason,
   OrchestrationTask,
+  PendingRequest,
   PersonaUpdate,
   QueueEntry,
   TodoSnapshot,
@@ -20,6 +21,7 @@ export const PORTS_CHANGED = "ports.changed" satisfies AgentEvent["type"]
 
 export type Item =
   | { kind: "task"; task: OrchestrationTask }
+  | { kind: "request"; request: PendingRequest }
   | { kind: "persona-update"; update: PersonaUpdate }
   | { kind: "user"; text: string; from?: string; interjection?: boolean; imageCount?: number }
   | { kind: "assistant"; text: string; streaming: boolean; endReason?: MessageEndReason }
@@ -527,6 +529,13 @@ export function reduce(state: TranscriptState, ev: AgentEvent): TranscriptState 
     case "queue.changed":
       return { ...state, queue: { entries: ev.entries, running: ev.running } }
 
+    case "request.update":
+      return updateThreadItems(state, MAIN, (items) => {
+        const next = { kind: "request" as const, request: ev.request }
+        const index = items.findIndex((item) => item.kind === "request" && item.request.id === ev.request.id)
+        return index < 0 ? [...items, next] : items.map((item, i) => i === index ? next : item)
+      })
+
     case "message.interjection": {
       if (ev.injected) return state
       return updateThreadItems(state, MAIN, (items) => [
@@ -534,6 +543,7 @@ export function reduce(state: TranscriptState, ev: AgentEvent): TranscriptState 
         {
           kind: "user",
           text: ev.text,
+          ...(ev.from ? { from: ev.from } : {}),
           interjection: true,
           ...(ev.imageCount ? { imageCount: ev.imageCount } : {}),
         },

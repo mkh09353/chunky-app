@@ -160,6 +160,7 @@ export function sameSummaryList(
       x.parentSessionId !== y.parentSessionId ||
       x.taskId !== y.taskId ||
       x.taskStatus !== y.taskStatus ||
+      x.hasPendingRequest !== y.hasPendingRequest ||
       x.provider !== y.provider ||
       x.model !== y.model ||
       x.personaId !== y.personaId

@@ -1,4 +1,4 @@
-import type { OrchestrationTask, OrchestrationTaskStatus, PersonaUpdate } from "@chunky/protocol"
+import type { OrchestrationTask, OrchestrationTaskStatus, PendingRequest, PersonaUpdate } from "@chunky/protocol"
 import type { ToolSummary } from "./toolSummary"
 
 export interface Project {
@@ -94,6 +94,7 @@ export interface Message {
   blocks: MessageBlock[]
   model?: string
   task?: OrchestrationTask
+  request?: PendingRequest
   personaUpdate?: PersonaUpdate
   /** Number of image attachments sent with a user message, when known. */
   imageCount?: number
@@ -140,6 +141,7 @@ export interface Thread {
   parentSessionId?: string
   provider?: string
   taskStatus?: OrchestrationTaskStatus
+  hasPendingRequest?: boolean
   personaId?: string
   /** Server-archived (cold) row, fetched on demand for the Archived section.
    *  It is sidebar presentation only: cold rows never enter the live session

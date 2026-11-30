@@ -8,7 +8,7 @@
 // A row whose action FAILED is pinned: it keeps rendering from the last known
 // entry even after the server's queue.changed no longer lists it, so a failure
 // can never make the user's text disappear without a trace.
-import { CornerDownLeft, Loader2, Trash2 } from "lucide-react"
+import { ArrowDown, ArrowUp, CornerDownLeft, Loader2, Pencil, Trash2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import type { QueueEntry } from "@chunky/protocol"
 import { cn } from "~/lib/cn"
@@ -30,6 +30,8 @@ export function QueueChips({
   running = false,
   onSteer,
   onDelete,
+  onEdit,
+  onMove,
 }: {
   entries: QueueEntry[]
   /** Actions only make sense while a turn is in flight. */
@@ -39,10 +41,13 @@ export function QueueChips({
   onSteer?: (entry: QueueEntry) => Promise<string | null | void>
   /** Drop this entry from the queue. */
   onDelete?: (entry: QueueEntry) => Promise<void>
+  onEdit?: (entry: QueueEntry, text: string) => Promise<void>
+  onMove?: (entry: QueueEntry, beforeId?: string) => Promise<void>
 }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [notes, setNotes] = useState<Record<string, string>>({})
   const [pinned, setPinned] = useState<Pinned[]>([])
+  const [edit, setEdit] = useState<{ entry: QueueEntry; text: string } | null>(null)
   // Keep the last shape of every entry we've seen, so a row that vanishes
   // mid-action can still be rendered from memory.
   const seen = useRef(new Map<string, QueueEntry>())
@@ -90,7 +95,7 @@ export function QueueChips({
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-1.5 px-4">
-      {rows.map(({ entry, error, stale }) => {
+      {rows.map(({ entry, error, stale }, index) => {
         // Only a plain queued prompt can be steered: a steer/interjection is
         // already destined for the running turn.
         const actionable = running && entry.kind === "prompt" && !stale
@@ -122,8 +127,29 @@ export function QueueChips({
 
               {/* Actions never wrap away: the text column is the only one that
                   gives up space. */}
-              {actionable && (onSteer || onDelete) && (
+              {actionable && (
                 <div className="flex shrink-0 items-center gap-0.5">
+                  {onEdit && (
+                    <button type="button" disabled={busy !== null} aria-label="Edit queued message" title="Edit queued message"
+                      className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+                      onClick={() => setEdit({ entry, text: entry.shown || entry.text })}>
+                      <Pencil className="size-3.5" />
+                    </button>
+                  )}
+                  {onMove && (
+                    <>
+                      <button type="button" disabled={busy !== null || index === 0} aria-label="Move queued message up" title="Move queued message up"
+                        className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+                        onClick={() => void run(entry, () => onMove(entry, entries[index - 1]?.id))}>
+                        <ArrowUp className="size-3.5" />
+                      </button>
+                      <button type="button" disabled={busy !== null || index >= entries.length - 1} aria-label="Move queued message down" title="Move queued message down"
+                        className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+                        onClick={() => void run(entry, () => onMove(entry, entries[index + 2]?.id))}>
+                        <ArrowDown className="size-3.5" />
+                      </button>
+                    </>
+                  )}
                   {onSteer && (
                     <button
                       type="button"
@@ -156,6 +182,24 @@ export function QueueChips({
               )}
             </div>
 
+            {edit?.entry.id === entry.id && onEdit && (
+              <form className="flex flex-col items-end gap-1" onSubmit={(event) => {
+                event.preventDefault()
+                if (!edit.text.trim() || isBusy) return
+                void run(edit.entry, async () => {
+                  await onEdit(edit.entry, edit.text)
+                  setEdit((current) => current?.entry.id === entry.id ? null : current)
+                })
+              }}>
+                <textarea aria-label="Queued message text" rows={2} value={edit.text}
+                  className="w-full resize-y rounded-md border border-input bg-background p-2"
+                  onChange={(event) => setEdit({ ...edit, text: event.target.value })} />
+                <div className="flex gap-2">
+                  <button type="button" className="rounded px-2 py-1 hover:bg-accent" onClick={() => setEdit(null)}>Cancel</button>
+                  <button type="submit" disabled={isBusy || !edit.text.trim()} className="rounded bg-primary px-2 py-1 text-primary-foreground disabled:opacity-50">Save</button>
+                </div>
+              </form>
+            )}
             {(error || note) && (
               <span className={cn("pl-5 text-[11px]", error ? "text-destructive" : "text-muted-foreground")}>
                 {error ?? note}

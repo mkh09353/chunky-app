@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import type { OrchestrationTask } from "@chunky/protocol"
+import type { OrchestrationTask, PendingRequest } from "@chunky/protocol"
 import { nestSessions, parseSearchSnippet } from "./orchestration"
 import { initialState, mainItems, reduce } from "./transcript"
 import { itemsToMessages } from "./mapTranscript"
@@ -55,4 +55,19 @@ test("renders persona updates once and ignores harness session bookkeeping", () 
     { id: "persona-update:update", role: "assistant", blocks: [], personaUpdate: update },
   ])
   expect(reduce(state, { type: "harness.session", sessionId: "parent", harness: "codex" })).toBe(state)
+})
+
+test("a resolved request replaces its pending transcript card in place", () => {
+  const request: PendingRequest = {
+    id: "question", sessionId: "child", kind: "question", status: "pending", createdAt: 1,
+    questions: [{ id: "color", prompt: "Which color?" }],
+  }
+  let state = reduce(initialState, { type: "request.update", sessionId: "child", request })
+  state = reduce(state, { type: "message.user", text: "A later message" })
+  const answered = { ...request, status: "answered" as const, answers: { color: ["blue"] }, answeredBy: "user", answeredAt: 2 }
+  state = reduce(state, { type: "request.update", sessionId: "child", request: answered })
+  const messages = itemsToMessages(mainItems(state))
+  expect(messages).toHaveLength(2)
+  expect(messages[0]?.request).toEqual(answered)
+  expect(messages[1]?.role).toBe("user")
 })
