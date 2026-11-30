@@ -11,7 +11,9 @@ export function isPersistedSessionEvent(event: AgentEvent): boolean {
     event.type !== "background.changed" &&
     event.type !== "mode.applied" &&
     event.type !== "app.open_url" &&
-    event.type !== "app.request_api_key"
+    event.type !== "app.request_api_key" &&
+    event.type !== "app.request_secret" &&
+    event.type !== "app.secret_request_closed"
 }
 
 export function rebuildTranscript(events: readonly AgentEvent[]): TranscriptState {

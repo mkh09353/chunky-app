@@ -1,4 +1,4 @@
-import type { OrchestrationTask, OrchestrationTaskStatus, PersonaUpdate } from "@chunky/protocol"
+import type { OrchestrationTask, OrchestrationTaskStatus, PersonaUpdate, UsageHold } from "@chunky/protocol"
 import type { ToolSummary } from "./toolSummary"
 
 export interface Project {
@@ -140,6 +140,7 @@ export interface Thread {
   parentSessionId?: string
   provider?: string
   taskStatus?: OrchestrationTaskStatus
+  usageHold?: UsageHold
   personaId?: string
   /** Server-archived (cold) row, fetched on demand for the Archived section.
    *  It is sidebar presentation only: cold rows never enter the live session

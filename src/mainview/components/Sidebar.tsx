@@ -7,6 +7,7 @@ import {
   GitBranch,
   History,
   House,
+  Hourglass,
   Inbox,
   Mail,
   MailOpen,
@@ -212,8 +213,14 @@ function ThreadRow({
         {/* One line: what it is, and when it last moved. The repo it belongs to
             is the tab overhead, and "Done" is the absence of a dot. */}
         <div className="flex w-full items-center gap-2">
-          {(!thread.taskStatus || unread) && <StatusDot status={dotStatus} />}
-          {thread.taskStatus && <TaskStatus status={thread.taskStatus} compact />}
+          {thread.usageHold ? (
+            <span title="Waiting for provider usage limit" className="text-amber-600 dark:text-amber-400">
+              <Hourglass className="size-3.5" aria-label="On usage hold" />
+            </span>
+          ) : <>
+            {(!thread.taskStatus || unread) && <StatusDot status={dotStatus} />}
+            {thread.taskStatus && <TaskStatus status={thread.taskStatus} compact />}
+          </>}
           <span
             className={cn(
               "min-w-0 flex-1 truncate leading-tight",

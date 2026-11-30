@@ -399,6 +399,7 @@ export function sessionToThread(
     ...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : {}),
     ...(s.provider ? { provider: s.provider } : {}),
     ...(s.taskStatus ? { taskStatus: s.taskStatus } : {}),
+    ...(s.usageHold ? { usageHold: s.usageHold } : {}),
     ...(s.personaId ? { personaId: s.personaId } : {}),
     messages: opts.messages ?? [],
   }
