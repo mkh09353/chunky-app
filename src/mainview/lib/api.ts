@@ -90,6 +90,7 @@ export interface ModelRow {
 }
 
 export interface ProviderRow {
+  harness?: import("@chunky/protocol").HarnessInfo
   id: string
   label: string
   ready: boolean
@@ -841,10 +842,10 @@ export async function getSessionDelegates(
   }
 }
 
-async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
+export async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init)
   const body = await res.json().catch(() => ({})) as T & { error?: string }
-  if (!res.ok) throw new Error(body.error || `request failed (${res.status})`)
+  if (!res.ok) throw new Error(body?.error || `request failed (${res.status})`)
   return body
 }
 export const renameSession = (baseUrl: string, id: string, title: string) => jsonRequest<SessionSummary>(baseUrl + ROUTES.renameSession(id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) })
@@ -1065,18 +1066,18 @@ export async function listProviders(baseUrl: string): Promise<ProviderRow[]> {
     const res = await fetch(baseUrl + "/api/providers")
     if (!res.ok) return []
     const body = (await res.json()) as { providers?: ProviderRow[] }
-    return body.providers ?? []
+    return Array.isArray(body?.providers) ? body.providers.filter((row) => typeof row?.id === "string") : []
   } catch {
     return []
   }
 }
 
-export async function listAllModels(baseUrl: string): Promise<ModelRow[]> {
-  const providers = await listProviders(baseUrl)
+export async function listAllModels(baseUrl: string, catalogProviders?: ProviderRow[]): Promise<ModelRow[]> {
+  const providers = catalogProviders ?? await listProviders(baseUrl)
   const groups = await Promise.all(
     providers.map(async (p): Promise<ModelRow[]> => {
       try {
-        const r = await fetch(baseUrl + `/api/providers/${p.id}/models`)
+        const r = await fetch(baseUrl + `/api/providers/${encodeURIComponent(p.id)}/models`)
         if (!r.ok) return []
         const b = (await r.json()) as { models?: ModelRow["model"][] }
         return (b.models ?? []).map((model) => ({ provider: p.id, ready: p.ready, model }))

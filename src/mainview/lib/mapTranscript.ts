@@ -144,6 +144,14 @@ export function itemsToMessages(
   for (const [srcIndex, it] of items.entries()) {
     const before = asstBlocks.length
     switch (it.kind) {
+      case "task":
+        flushAssistant()
+        messages.push({ id: `task:${it.task.taskId}`, role: "assistant", blocks: [], task: it.task })
+        break
+      case "persona-update":
+        flushAssistant()
+        messages.push({ id: `persona-update:${it.update.id}`, role: "assistant", blocks: [], personaUpdate: it.update })
+        break
       case "user": {
         flushAssistant()
         messages.push({
@@ -388,6 +396,10 @@ export function sessionToThread(
     // values — that absence is exactly what keeps the sidebar flat.
     ...(s.branch ? { gitBranch: s.branch } : {}),
     ...(s.worktree?.path ? { worktreePath: s.worktree.path } : {}),
+    ...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : {}),
+    ...(s.provider ? { provider: s.provider } : {}),
+    ...(s.taskStatus ? { taskStatus: s.taskStatus } : {}),
+    ...(s.personaId ? { personaId: s.personaId } : {}),
     messages: opts.messages ?? [],
   }
 }
@@ -439,7 +451,7 @@ export function streamingMessageId(messages: Message[], streaming: boolean): str
   if (!streaming) return null
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!
-    if (m.role === "assistant") return m.id
+    if (m.role === "assistant" && !m.task && !m.personaUpdate) return m.id
   }
   return null
 }

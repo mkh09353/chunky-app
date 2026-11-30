@@ -130,7 +130,9 @@ function ZenMark({ className }: MarkProps) {
 const MARKS: Record<string, (props: MarkProps) => ReactElement> = {
   anthropic: ClaudeMark,
   claude: ClaudeMark,
+  "claude-code": ClaudeMark,
   codex: CodexMark,
+  "codex-cli": CodexMark,
   openai: CodexMark,
   grok: GrokMark,
   xai: GrokMark,

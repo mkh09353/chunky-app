@@ -1,3 +1,4 @@
+import type { OrchestrationTask, OrchestrationTaskStatus, PersonaUpdate } from "@chunky/protocol"
 import type { ToolSummary } from "./toolSummary"
 
 export interface Project {
@@ -92,6 +93,8 @@ export interface Message {
   role: Role
   blocks: MessageBlock[]
   model?: string
+  task?: OrchestrationTask
+  personaUpdate?: PersonaUpdate
   /** Number of image attachments sent with a user message, when known. */
   imageCount?: number
   /** Server-injected message on the user role that no human typed — a detached
@@ -134,6 +137,10 @@ export interface Thread {
    *  repository's main checkout (SessionSummary.worktree.path). */
   worktreePath?: string
   number?: number
+  parentSessionId?: string
+  provider?: string
+  taskStatus?: OrchestrationTaskStatus
+  personaId?: string
   /** Server-archived (cold) row, fetched on demand for the Archived section.
    *  It is sidebar presentation only: cold rows never enter the live session
    *  caches, unread tracking or the palette/voice lists. */

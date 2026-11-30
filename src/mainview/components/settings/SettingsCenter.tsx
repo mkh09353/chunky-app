@@ -10,6 +10,7 @@ import {
   Smartphone,
   Sparkles,
   UserCog,
+  SquareTerminal,
   Workflow,
   Wrench,
 } from "lucide-react"
@@ -21,6 +22,7 @@ import { ScrollArea } from "../ui/scroll-area"
 import { AdvisorSection, ReviewerSection, SoloAdvisorSection } from "./AgentConfigSection"
 import { CookiesSection } from "./CookiesSection"
 import { GeneralSection } from "./GeneralSection"
+import { HarnessesSection } from "./HarnessesSection"
 import { ModelsSection } from "./ModelsSection"
 import { ModesSection } from "./ModesSection"
 import { PrReviewsSection } from "./PrReviewsSection"
@@ -33,6 +35,7 @@ import { WorkflowSection } from "./WorkflowSection"
 
 type SectionId =
   | "providers"
+  | "harnesses"
   | "models"
   | "advisor"
   | "reviewer"
@@ -48,6 +51,7 @@ type SectionId =
 
 const NAV: { id: SectionId; label: string; icon: typeof Cpu }[] = [
   { id: "providers", label: "Providers", icon: Boxes },
+  { id: "harnesses", label: "Harnesses", icon: SquareTerminal },
   { id: "models", label: "Models", icon: Cpu },
   { id: "advisor", label: "Advisor", icon: UserCog },
   { id: "reviewer", label: "Reviewer", icon: Eye },
@@ -97,6 +101,8 @@ function renderSection(
   switch (id) {
     case "providers":
       return <ProvidersSection onSetupProviderChat={onSetupProviderChat} />
+    case "harnesses":
+      return <HarnessesSection baseUrl={connection?.mode === "live" ? connection.baseUrl : undefined} />
     case "models":
       return <ModelsSection />
     case "advisor":

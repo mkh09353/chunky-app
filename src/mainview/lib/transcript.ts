@@ -5,6 +5,8 @@ import type {
   GoalStatus,
   ListeningPort,
   MessageEndReason,
+  OrchestrationTask,
+  PersonaUpdate,
   QueueEntry,
   TodoSnapshot,
   UsageDelta,
@@ -17,6 +19,8 @@ export const MAIN = "main"
 export const PORTS_CHANGED = "ports.changed" satisfies AgentEvent["type"]
 
 export type Item =
+  | { kind: "task"; task: OrchestrationTask }
+  | { kind: "persona-update"; update: PersonaUpdate }
   | { kind: "user"; text: string; from?: string; interjection?: boolean; imageCount?: number }
   | { kind: "assistant"; text: string; streaming: boolean; endReason?: MessageEndReason }
   | { kind: "reasoning"; text: string; streaming: boolean }
@@ -435,6 +439,25 @@ export function reduce(state: TranscriptState, ev: AgentEvent): TranscriptState 
       // item an interrupted/aborted turn left open is closed here.
       return ev.status === "idle" ? settleSettledThreads(next) : next
     }
+
+    case "task.update":
+      return updateThreadItems(state, MAIN, (items) => {
+        const index = items.findIndex((item) => item.kind === "task" && item.task.taskId === ev.task.taskId)
+        if (index < 0) return [...items, { kind: "task", task: ev.task }]
+        const next = [...items]
+        next[index] = { kind: "task", task: ev.task }
+        return next
+      })
+
+    case "persona.update":
+      return updateThreadItems(state, MAIN, (items) =>
+        items.some((item) => item.kind === "persona-update" && item.update.id === ev.update.id)
+          ? items
+          : [...items, { kind: "persona-update", update: ev.update }],
+      )
+
+    case "harness.session":
+      return state
 
     case "session.rewound":
       // Reattachment/replay is an orchestration concern; keep the reducer pure.

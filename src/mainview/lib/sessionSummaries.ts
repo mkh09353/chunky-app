@@ -156,7 +156,13 @@ export function sameSummaryList(
       x.attached !== y.attached ||
       x.running !== y.running ||
       x.busy !== y.busy ||
-      x.incognito !== y.incognito
+      x.incognito !== y.incognito ||
+      x.parentSessionId !== y.parentSessionId ||
+      x.taskId !== y.taskId ||
+      x.taskStatus !== y.taskStatus ||
+      x.provider !== y.provider ||
+      x.model !== y.model ||
+      x.personaId !== y.personaId
     ) {
       return false
     }

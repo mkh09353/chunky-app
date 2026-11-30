@@ -9,15 +9,18 @@ import {
   ChevronRight,
   Paperclip,
   Square,
+  SquareTerminal,
   X,
   Zap,
 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
-import type { FileSearchItem, ModeInfo, ModeSpec } from "@chunky/protocol"
+import type { FileSearchItem, HarnessInfo, ModeInfo, ModeSpec } from "@chunky/protocol"
 import type { Model } from "~/lib/mock"
 import { MODELS } from "~/lib/mock"
 import { cn } from "~/lib/cn"
 import { providerLabel } from "~/lib/api"
+import { harnessLabel, harnessState } from "~/lib/orchestration"
+import { ProviderMark } from "./settings/ProviderMark"
 import { filterCommands, type SlashCommand } from "~/lib/slashCommands"
 import { modeChipLabel, modeEmoji } from "~/lib/modes"
 import { SOLO_EXPLAINER } from "~/lib/solo"
@@ -80,6 +83,7 @@ export interface ModeOption {
 export function Composer({
   model,
   models = MODELS,
+  harnesses,
   modelEffort,
   modelSpeed,
   modes = [],
@@ -106,6 +110,7 @@ export function Composer({
 }: {
   model: Model
   models?: Model[]
+  harnesses?: HarnessInfo[]
   /** Effective reasoning knobs for the selected model, when server-backed. */
   modelEffort?: string | null
   modelSpeed?: string | null
@@ -155,6 +160,7 @@ export function Composer({
 }) {
   const [value, setValue] = useState("")
   const [menuOpen, setMenuOpen] = useState(false)
+  const [showHarnesses, setShowHarnesses] = useState(false)
   const [pickerStep, setPickerStep] = useState<"models" | "effort" | "speed">("models")
   const [chosenModel, setChosenModel] = useState<Model | null>(null)
   const [chosenEffort, setChosenEffort] = useState<Effort | undefined>(undefined)
@@ -189,6 +195,7 @@ export function Composer({
   // — there a raw model pick superseded the mode, so the model names it.
   const modeLabel = modeChipLabel(activeMode, { pinned: modePinned, solo })
 
+  const harnessByProvider = useMemo(() => new Map(harnesses?.map((row) => [row.providerId, row])), [harnesses])
   const groups = useMemo(() => {
     const map = new Map<string, Model[]>()
     for (const m of models) {
@@ -197,8 +204,14 @@ export function Composer({
       list.push(m)
       map.set(key, list)
     }
-    return [...map.entries()].sort(([a], [b]) => providerSortKey(a).localeCompare(providerSortKey(b)))
-  }, [models])
+    for (const provider of harnessByProvider.keys()) {
+      if (!map.has(provider)) map.set(provider, [])
+    }
+    return [...map.entries()]
+      .filter(([vendor]) => showHarnesses === (harnessByProvider.has(vendor) || !!harnessLabel(vendor)))
+      .sort(([a], [b]) => providerSortKey(a).localeCompare(providerSortKey(b)))
+  }, [models, harnessByProvider, showHarnesses])
+  const hasHarnesses = harnessByProvider.size > 0 || models.some((row) => harnessLabel(row.vendor))
 
   /** Full spec per mode name, for the per-mode flyout. */
   const specByMode = useMemo(() => {
@@ -380,6 +393,7 @@ export function Composer({
       // Keep the menu open while a switch is in flight so the user sees status.
       return
     }
+    if (open) setShowHarnesses(harnessByProvider.has(model.vendor) || !!harnessLabel(model.vendor))
     setMenuOpen(open)
     if (open) {
       setPickerStep("models")
@@ -576,6 +590,8 @@ export function Composer({
                   <span className="flex size-3.5 shrink-0 items-center justify-center text-[12px] leading-none">
                     {modeEmoji(modeLabel)}
                   </span>
+                ) : harnessByProvider.has(model.vendor) || harnessLabel(model.vendor) ? (
+                  <ProviderMark id={model.vendor} className="size-3.5 shrink-0 text-[9px]" />
                 ) : (
                   <Cpu className="size-3.5 shrink-0 text-primary" />
                 )}
@@ -661,7 +677,16 @@ export function Composer({
                       {/* Modes first: applying one switches executor + sidekick +
                           advisor as a unit, so it supersedes a bare model pick.
                           No saved modes → no section, not an empty header. */}
-                  {modes.length > 0 && onSelectMode && (
+                  {hasHarnesses && (
+                    <>
+                      <DropdownMenuItem closeOnClick={false} disabled={busy} onClick={() => setShowHarnesses(!showHarnesses)}>
+                        {showHarnesses ? <Cpu className="size-3.5" /> : <SquareTerminal className="size-3.5" />}
+                        {showHarnesses ? "Browse providers" : "Browse harnesses"}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                    </>
+                  )}
+                  {!showHarnesses && modes.length > 0 && onSelectMode && (
                     <>
                       <DropdownMenuLabel>Modes</DropdownMenuLabel>
                       {modes.map((m) => {
@@ -717,57 +742,71 @@ export function Composer({
                       </DropdownMenuLabel>
                     </>
                   )}
-                  {models.length === 0 ? (
+                  {groups.length === 0 ? (
                     <DropdownMenuItem disabled>
                       {refreshing ? "Loading models…" : "No models available"}
                     </DropdownMenuItem>
                   ) : (
-                    groups.map(([vendor, rows], gi) => (
-                      <div key={vendor}>
-                        {gi > 0 && <DropdownMenuSeparator />}
-                        <DropdownMenuLabel className="flex items-center justify-between gap-2">
-                          <span>{providerLabel(vendor)}</span>
-                          {rows.some((r) => r.ready === false) &&
-                            rows.every((r) => r.ready === false) && (
-                              <span className="font-normal text-[10px] text-amber-600 dark:text-amber-400">
-                                not ready
-                              </span>
-                            )}
-                        </DropdownMenuLabel>
-                        {rows.map((m) => {
-                          const selected = m.id === model.id
-                          const notReady = m.ready === false
-                          const rowBusy = switchingId === m.id
-                          return (
-                            <DropdownMenuItem
-                              key={m.id}
-                              disabled={notReady || (busy && !rowBusy)}
-                              closeOnClick={false}
-                              onClick={() => pick(m)}
-                              className={cn(selected && "bg-accent/60")}
-                            >
-                              <span className="flex size-4 shrink-0 items-center justify-center">
-                                {rowBusy ? (
-                                  <Loader2 className="size-3.5 animate-spin text-primary" />
-                                ) : selected ? (
-                                  <Check className="size-3.5 text-primary" />
-                                ) : (
-                                  <Cpu className="size-3.5 opacity-50" />
-                                )}
-                              </span>
-                              <div className="flex min-w-0 flex-col">
-                                <span className="truncate font-medium text-[13px] text-foreground">
-                                  {m.name}
+                    groups.map(([vendor, rows], gi) => {
+                      const harness = harnessByProvider.get(vendor)
+                      const label = harness?.label ?? harnessLabel(vendor)
+                      const unavailable = harness && (!harness.enabled || !harness.installed || harness.auth === "missing")
+                      const readiness = harness && (harness.enabled ? harnessState(harness) : `Disabled · ${harnessState(harness)}`)
+                      return (
+                        <div key={vendor}>
+                          {gi > 0 && <DropdownMenuSeparator />}
+                          <DropdownMenuLabel className="flex items-center justify-between gap-2">
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              {label && <ProviderMark id={vendor} label={label} className="size-3.5 text-[9px]" />}
+                              {label ?? providerLabel(vendor)}
+                              {label && <span className="rounded border border-border px-1 font-normal text-[10px]">Harness</span>}
+                            </span>
+                            {readiness ? (
+                              <span className={cn("text-right font-normal text-[10px]", unavailable && "text-amber-600 dark:text-amber-400")}>{readiness}</span>
+                            ) : rows.length > 0 && rows.every((r) => r.ready === false) ? (
+                              <span className="font-normal text-[10px] text-amber-600 dark:text-amber-400">Not ready</span>
+                            ) : null}
+                          </DropdownMenuLabel>
+                          {unavailable && (harness.detail || harness.installHint) && (
+                            <p className="px-2.5 pb-1 text-[11px] text-muted-foreground">
+                              {[harness.detail, harness.installHint].filter(Boolean).join(" ")}
+                            </p>
+                          )}
+                          {rows.map((m) => {
+                            const selected = m.id === model.id
+                            const notReady = unavailable || m.ready === false
+                            const rowBusy = switchingId === m.id
+                            return (
+                              <DropdownMenuItem
+                                key={m.id}
+                                disabled={notReady || (busy && !rowBusy)}
+                                closeOnClick={false}
+                                onClick={() => pick(m)}
+                                className={cn(selected && "bg-accent/60")}
+                              >
+                                <span className="flex size-4 shrink-0 items-center justify-center">
+                                  {rowBusy ? (
+                                    <Loader2 className="size-3.5 animate-spin text-primary" />
+                                  ) : selected ? (
+                                    <Check className="size-3.5 text-primary" />
+                                  ) : (
+                                    <Cpu className="size-3.5 opacity-50" />
+                                  )}
                                 </span>
-                                <span className="truncate text-[11px] text-muted-foreground">
-                                  {notReady ? "not logged in" : m.note || m.vendor}
-                                </span>
-                              </div>
-                            </DropdownMenuItem>
-                          )
-                        })}
-                      </div>
-                    ))
+                                <div className="flex min-w-0 flex-col">
+                                  <span className="truncate font-medium text-[13px] text-foreground">
+                                    {m.name}
+                                  </span>
+                                  <span className="truncate text-[11px] text-muted-foreground">
+                                    {notReady ? readiness ?? "Not signed in" : harness ? m.note.replace(/^(ready|not logged in)( · )?/, "") : m.note || m.vendor}
+                                  </span>
+                                </div>
+                              </DropdownMenuItem>
+                            )
+                          })}
+                        </div>
+                      )
+                    })
                   )}
                     </>
                   )}

@@ -16,9 +16,11 @@ import {
   PinOff,
   Search,
   Settings,
+  Users,
 } from "lucide-react"
 import {
   useCallback,
+  useContext,
   useMemo,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -32,6 +34,8 @@ import { mergeColdThreads } from "~/lib/coldSessions"
 import { partitionPinned, type SessionPins } from "~/lib/sessionPins"
 import { groupByWorktree } from "~/lib/sessionGroups"
 import { cn } from "~/lib/cn"
+import { harnessLabel, nestSessions } from "~/lib/orchestration"
+import { HarnessBadge, OrchestrationContext, TaskStatus } from "./OrchestrationDetails"
 import { isBrowserDevLabel } from "~/lib/connectionSource"
 import { DRAG_REGION, NO_DRAG_REGION } from "~/lib/dragRegion"
 import { Kbd } from "./ui/kbd"
@@ -150,6 +154,10 @@ function ThreadRow({
   /** Only when the list can span repos: name the one this row belongs to. */
   showProject?: boolean
 }) {
+  const orchestration = useContext(OrchestrationContext)
+  const persona = thread.personaId ? orchestration?.personas.get(thread.personaId) : undefined
+  const personaLabel = persona ? [persona.emoji, `@${persona.handle}`].filter(Boolean).join(" ") : undefined
+  const ownerLabel = personaLabel === thread.title ? undefined : personaLabel
   const unread = unreadMarked ?? (thread.status.kind === "done" && thread.status.unread === true)
   // A running thread has no shelf actions and no read state to set: it is busy,
   // and the lifecycle rules would hand it straight back anyway.
@@ -204,7 +212,8 @@ function ThreadRow({
         {/* One line: what it is, and when it last moved. The repo it belongs to
             is the tab overhead, and "Done" is the absence of a dot. */}
         <div className="flex w-full items-center gap-2">
-          <StatusDot status={dotStatus} />
+          {(!thread.taskStatus || unread) && <StatusDot status={dotStatus} />}
+          {thread.taskStatus && <TaskStatus status={thread.taskStatus} compact />}
           <span
             className={cn(
               "min-w-0 flex-1 truncate leading-tight",
@@ -236,6 +245,12 @@ function ThreadRow({
             {thread.updated}
           </span>
         </div>
+        {(harnessLabel(thread.provider) || ownerLabel) && (
+          <div className="flex min-w-0 items-center gap-1.5 ps-5">
+            <HarnessBadge provider={thread.provider} />
+            {ownerLabel && <span className="truncate text-[11px] text-muted-foreground">{ownerLabel}</span>}
+          </div>
+        )}
         {showProject && (
           <span className="flex min-w-0 items-center gap-1.5 ps-5 text-[11px] text-muted-foreground/60">
             <RepoMark mark={project?.mark ?? "?"} />
@@ -338,6 +353,8 @@ export function Sidebar({
   usageActive = false,
   onOpenEvals,
   evalsActive = false,
+  onOpenPersonas,
+  personasActive = false,
   onOpenSettings,
   onOpenPalette,
   connectionLabel,
@@ -384,6 +401,8 @@ export function Sidebar({
   onOpenEvals?: () => void
   /** Evals currently owns the main panel. */
   evalsActive?: boolean
+  onOpenPersonas?: () => void
+  personasActive?: boolean
   onOpenSettings: () => void
   onOpenPalette: () => void
   /** Optional connection badge in the footer. Browser-dev uses "Dev web · host:port". */
@@ -423,6 +442,7 @@ export function Sidebar({
   const [query, setQuery] = useState("")
   const [archivedOpen, setArchivedOpen] = useState(false)
   const [settledExpanded, setSettledExpanded] = useState(false)
+  const [collapsedParents, setCollapsedParents] = useState<ReadonlySet<string>>(new Set())
   const { archived: archivedIds, toggle: toggleArchived } = useArchivedSessions()
   const projectOf = useMemo(
     () => new Map(projects.map((p) => [p.id, p])),
@@ -445,7 +465,7 @@ export function Sidebar({
     [settledThreadIds],
   )
 
-  const { pinned, active, settled, archived } = useMemo(() => {
+  const { pinned, active, settled, archived, children } = useMemo(() => {
     const q = query.trim().toLowerCase()
     const match = (t: Thread) => {
       if (!q) return true
@@ -462,11 +482,19 @@ export function Sidebar({
     // Pins are pulled out BEFORE the shelf split, so a pinned thread shows at
     // the top whether it is working, settled or idle. Archiving still wins: it
     // is the gesture that puts a row away, and a pin must not undo it.
-    const { pinned: pinnedRows, rest } = partitionPinned(visible, pinnedThreadIds ?? new Map())
+    const tree = nestSessions(visible)
+    const { pinned: pinnedRows, rest } = partitionPinned(tree.roots, pinnedThreadIds ?? new Map())
+    const isSettledBranch = (thread: Thread): boolean => isSettled(thread) &&
+      !pinnedThreadIds?.has(thread.id) &&
+      (tree.children.get(thread.id)?.every(isSettledBranch) ?? true)
+    const active: Thread[] = []
+    const settled: Thread[] = []
+    for (const thread of rest) (isSettledBranch(thread) ? settled : active).push(thread)
     return {
       pinned: pinnedRows,
-      active: rest.filter((t) => !isSettled(t)),
-      settled: rest.filter((t) => isSettled(t)),
+      children: tree.children,
+      active,
+      settled,
       archived: list.filter((t) => archivedIds.has(t.id)),
     }
   }, [threads, query, projectOf, archivedIds, isSettled, pinnedThreadIds])
@@ -511,44 +539,60 @@ export function Sidebar({
   // there is noise.
   const activeGroups = useMemo(() => groupByWorktree(active), [active])
 
-  // One definition of a working-list row, shared by the flat and grouped paths
-  // so the two can never drift apart.
-  const renderThread = useCallback(
-    (t: Thread) => (
-      <ThreadRow
-        key={t.id}
-        thread={t}
-        project={projectOf.get(t.projectId)}
-        active={t.id === activeThreadId}
-        onSelect={() => onSelectThread(t.id)}
-        onRename={() => onRenameThread?.(t.id)}
-        onUnreadChange={onThreadUnreadChange ? (unread) => onThreadUnreadChange(t.id, unread) : undefined}
-        unreadMarked={unreadThreadIds?.has(t.id)}
-        onToggleArchive={() => toggleArchived(t.id)}
-        onSettledChange={
-          onThreadSettledChange ? (next) => onThreadSettledChange(t.id, next) : undefined
-        }
-        onPinnedChange={
-          onThreadPinnedChange ? (next) => onThreadPinnedChange(t.id, next) : undefined
-        }
-        pinned={pinnedThreadIds?.has(t.id) ?? false}
-        showProject={showProjects}
-      />
-    ),
-    [
-      projectOf,
-      activeThreadId,
-      onSelectThread,
-      onRenameThread,
-      onThreadUnreadChange,
-      unreadThreadIds,
-      toggleArchived,
-      onThreadSettledChange,
-      onThreadPinnedChange,
-      pinnedThreadIds,
-      showProjects,
-    ],
-  )
+  const archivedTree = useMemo(() => nestSessions([...archived, ...coldVisible]), [archived, coldVisible])
+
+  function renderBranch(thread: Thread, childrenByParent: ReadonlyMap<string, Thread[]>, depth = 0, inArchive = false) {
+    const id = thread.id
+    const nested = childrenByParent.get(id)
+    const ordered = nested && pinnedThreadIds && !inArchive ? partitionPinned(nested, pinnedThreadIds) : undefined
+    const descendants = ordered ? [...ordered.pinned, ...ordered.rest] : nested
+    const expanded = !collapsedParents.has(id)
+    const readOnly = thread.cold === true
+    return (
+      <div key={id}>
+        <div className="flex min-w-0 items-start" style={{ paddingInlineStart: Math.min(depth, 5) * 12 }}>
+          {nested && (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-label={`${expanded ? "Collapse" : "Expand"} tasks for ${thread.title}`}
+              className="mt-0.5 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => setCollapsedParents((current) => {
+                const next = new Set(current)
+                if (next.has(id)) next.delete(id)
+                else next.add(id)
+                return next
+              })}
+            >
+              <ChevronDown className={cn("size-3.5 transition-transform", !expanded && "-rotate-90")} />
+            </button>
+          )}
+          <div className="min-w-0 flex-1">
+            <ThreadRow
+              thread={thread}
+              project={projectOf.get(thread.projectId)}
+              active={id === activeThreadId}
+              onSelect={() => onSelectThread(id)}
+              onRename={readOnly ? undefined : () => onRenameThread?.(id)}
+              onUnreadChange={!readOnly && onThreadUnreadChange ? (unread) => onThreadUnreadChange(id, unread) : undefined}
+              unreadMarked={unreadThreadIds?.has(id)}
+              onToggleArchive={readOnly ? undefined : () => toggleArchived(id)}
+              onSettledChange={!readOnly && onThreadSettledChange ? (next) => onThreadSettledChange(id, next) : undefined}
+              onPinnedChange={!readOnly && onThreadPinnedChange ? (next) => onThreadPinnedChange(id, next) : undefined}
+              pinned={pinnedThreadIds?.has(id) ?? false}
+              settled={!readOnly && isSettled(thread)}
+              archived={inArchive}
+              cold={readOnly}
+              showProject={showProjects}
+            />
+          </div>
+        </div>
+        {expanded && descendants?.map((child) => renderBranch(child, childrenByParent, depth + 1, inArchive))}
+      </div>
+    )
+  }
+
+  const renderThread = (thread: Thread) => renderBranch(thread, children)
 
   return (
     <aside className="relative flex h-full w-72 shrink-0 flex-col overflow-hidden bg-transparent text-sidebar-foreground">
@@ -670,6 +714,7 @@ export function Sidebar({
               <TooltipPopup>Evals</TooltipPopup>
             </Tooltip>
           )}
+
         </div>
       </div>
 
@@ -723,30 +768,7 @@ export function Sidebar({
               </span>
             </div>
             <div className="mb-1 flex flex-col gap-0.5">
-              {pinned.map((t) => (
-                <ThreadRow
-                  key={t.id}
-                  thread={t}
-                  project={projectOf.get(t.projectId)}
-                  active={t.id === activeThreadId}
-                  onSelect={() => onSelectThread(t.id)}
-                  onRename={() => onRenameThread?.(t.id)}
-                  onUnreadChange={onThreadUnreadChange ? (unread) => onThreadUnreadChange(t.id, unread) : undefined}
-                  unreadMarked={unreadThreadIds?.has(t.id)}
-                  onToggleArchive={() => toggleArchived(t.id)}
-                  onSettledChange={
-                    onThreadSettledChange ? (next) => onThreadSettledChange(t.id, next) : undefined
-                  }
-                  onPinnedChange={
-                    onThreadPinnedChange ? (next) => onThreadPinnedChange(t.id, next) : undefined
-                  }
-                  pinned
-                  // A pinned row keeps its shelf presentation, so a pinned piece
-                  // of history still reads as history.
-                  settled={isSettled(t)}
-                  showProject={showProjects}
-                />
-              ))}
+              {pinned.map(renderThread)}
             </div>
           </>
         )}
@@ -780,27 +802,7 @@ export function Sidebar({
               </span>
             </div>
             <div className="flex flex-col gap-0.5">
-              {settledVisible.map((t) => (
-                <ThreadRow
-                  key={t.id}
-                  thread={t}
-                  project={projectOf.get(t.projectId)}
-                  active={t.id === activeThreadId}
-                  onSelect={() => onSelectThread(t.id)}
-                  onRename={() => onRenameThread?.(t.id)}
-                  onUnreadChange={onThreadUnreadChange ? (unread) => onThreadUnreadChange(t.id, unread) : undefined}
-                  unreadMarked={unreadThreadIds?.has(t.id)}
-                  onToggleArchive={() => toggleArchived(t.id)}
-                  onSettledChange={
-                    onThreadSettledChange ? (next) => onThreadSettledChange(t.id, next) : undefined
-                  }
-                  onPinnedChange={
-                    onThreadPinnedChange ? (next) => onThreadPinnedChange(t.id, next) : undefined
-                  }
-                  settled
-                  showProject={showProjects}
-                />
-              ))}
+              {settledVisible.map(renderThread)}
             </div>
             {(settledHidden > 0 || settledExpanded) && (
               <button
@@ -853,42 +855,7 @@ export function Sidebar({
             </button>
             {archivedOpen && (
               <div className="flex flex-col gap-0.5">
-                {archived.map((t) => (
-                  <ThreadRow
-                    key={t.id}
-                    thread={t}
-                    project={projectOf.get(t.projectId)}
-                    active={t.id === activeThreadId}
-                    onSelect={() => onSelectThread(t.id)}
-                    onRename={() => onRenameThread?.(t.id)}
-                    onUnreadChange={onThreadUnreadChange ? (unread) => onThreadUnreadChange(t.id, unread) : undefined}
-                    unreadMarked={unreadThreadIds?.has(t.id)}
-                    onToggleArchive={() => toggleArchived(t.id)}
-                    onSettledChange={
-                      onThreadSettledChange ? (next) => onThreadSettledChange(t.id, next) : undefined
-                    }
-                    onPinnedChange={
-                      onThreadPinnedChange ? (next) => onThreadPinnedChange(t.id, next) : undefined
-                    }
-                    pinned={pinnedThreadIds?.has(t.id) ?? false}
-                    settled={isSettled(t)}
-                    archived
-                  />
-                ))}
-                {/* Server-archived rows: read-only here (no device toggle, no
-                    shelf/pin actions — they are not in the live list). */}
-                {coldVisible.map((t) => (
-                  <ThreadRow
-                    key={t.id}
-                    thread={t}
-                    project={projectOf.get(t.projectId)}
-                    active={t.id === activeThreadId}
-                    onSelect={() => onSelectThread(t.id)}
-                    archived
-                    cold
-                    showProject={showProjects}
-                  />
-                ))}
+                {archivedTree.roots.map((thread) => renderBranch(thread, archivedTree.children, 0, true))}
                 {coldLoading && (
                   <div className="flex items-center gap-2 px-2.5 py-1.5 text-[11px] text-muted-foreground/60">
                     <span className="size-3 animate-spin rounded-full border border-muted-foreground/30 border-t-transparent" />
@@ -935,12 +902,37 @@ export function Sidebar({
             </span>
           )}
         </div>
+        {onOpenPersonas && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  onClick={onOpenPersonas}
+                  aria-pressed={personasActive}
+                  aria-label="Personas"
+                  className={cn(
+                    NO_DRAG_REGION,
+                    "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                    personasActive
+                      ? "bg-primary/10 text-primary"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                  )}
+                />
+              }
+            >
+              <Users className="size-4" />
+            </TooltipTrigger>
+            <TooltipPopup>Personas</TooltipPopup>
+          </Tooltip>
+        )}
         <Tooltip>
           <TooltipTrigger
             render={
               <button
                 type="button"
                 onClick={onOpenSettings}
+                aria-label="Settings"
                 className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
               />
             }

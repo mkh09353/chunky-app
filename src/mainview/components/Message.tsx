@@ -29,6 +29,8 @@ import type {
   MessageBlock,
   ToolBlockData,
 } from "~/lib/mock"
+import { GitFork } from "lucide-react"
+import { TaskCard, TranscriptPersonaUpdate } from "./OrchestrationDetails"
 import chunkyLogo from "~/assets/chunky-logo.png"
 import type { ToolSummary } from "~/lib/toolSummary"
 import { groupStatus, groupSummary, toolKind } from "~/lib/toolSummary"
@@ -720,17 +722,22 @@ export function MessageView({
     setTimeout(() => setCopied(false), 1400)
   }
 
+  if (message.task) return <TaskCard task={message.task} />
+  if (message.personaUpdate) return <TranscriptPersonaUpdate update={message.personaUpdate} />
+
   if (providerAuth) {
     return <ProviderAuthNotice provider={providerAuth.provider} blocks={blocks} />
   }
 
   if (notice) {
+    const taskReport = notice.from.startsWith("task ")
+    const NoticeIcon = taskReport ? GitFork : Bell
     return (
       <div className="flex min-w-0 px-1">
         {/* Indented to the text column (avatar 2rem + gap 0.875rem) so it reads
             as part of the conversation without claiming a speaker. */}
-        <div className="ml-[2.875rem] flex min-w-0 max-w-[min(72rem,100%)] items-start gap-2 rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-[12.5px] leading-[1.5] text-muted-foreground">
-          <Bell className="mt-[3px] size-3.5 shrink-0 opacity-70" />
+        <div className={cn("ml-[2.875rem] flex min-w-0 max-w-[min(72rem,100%)] items-start gap-2 rounded-lg border px-3 py-2 text-[12.5px] leading-[1.5] text-muted-foreground", taskReport ? "border-primary/30 bg-primary/5" : "border-border/60 bg-muted/30")}>
+          <NoticeIcon className={cn("mt-[3px] size-3.5 shrink-0", taskReport ? "text-primary" : "opacity-70")} />
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
             <span className="rounded-full border border-border bg-card/70 px-2 py-0.5 font-medium text-[10.5px] text-muted-foreground">
               {notice.from}
