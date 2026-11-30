@@ -161,6 +161,9 @@ export function sameSummaryList(
       x.taskId !== y.taskId ||
       x.taskStatus !== y.taskStatus ||
       x.hasPendingRequest !== y.hasPendingRequest ||
+      x.usageHold?.resumeAt !== y.usageHold?.resumeAt ||
+      x.usageHold?.attempts !== y.usageHold?.attempts ||
+      x.usageHold?.provider !== y.usageHold?.provider ||
       x.provider !== y.provider ||
       x.model !== y.model ||
       x.personaId !== y.personaId ||

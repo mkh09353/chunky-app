@@ -58,6 +58,8 @@ import { ZooWorkspace } from "./components/zoo/ZooWorkspace"
 import { RepoFilesPane } from "./components/RepoFilesPane"
 import { ExternalLinkMenu } from "./components/ExternalLinkMenu"
 import { ApiKeyRequestHost } from "./components/ApiKeyDialog"
+import { SecretRequestHost } from "./components/SecretRequestDialog"
+import { UsageHoldBanner } from "./components/UsageHoldBanner"
 import { ConfirmHost } from "./components/ConfirmDialog"
 import { confirm } from "./lib/confirm"
 import { FileLinkProvider } from "./lib/fileLinkContext"
@@ -710,6 +712,7 @@ export function App() {
   })
 
   const live = appMode === "live"
+  const usageHold = live ? sessions.find((row) => row.sessionId === sessionId)?.usageHold : undefined
   const streaming = live ? isStreaming(transcript) || sending : demoStreamingId !== null
   // Server-authoritative: the session row carries the off-the-record flag.
   const incognitoSession =
@@ -3661,6 +3664,7 @@ export function App() {
               aria-hidden={mainView !== "chat"}
             >
               {statusBanner}
+              {usageHold && <UsageHoldBanner key={usageHold.sessionId} hold={usageHold} />}
               {/* File paths in assistant prose resolve against the session's
                   own workspace (falling back to the open repo), so clicking
                   `src/a.ts` opens the right checkout. */}
@@ -3909,6 +3913,7 @@ export function App() {
         {/* The agent asking for a provider API key (lib/apiKeyRequest.ts). At
             the root because the user is looking at the chat when it arrives. */}
         <ApiKeyRequestHost />
+        <SecretRequestHost />
         <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} onRun={runAction} actions={paletteActions}
           baseUrl={live && connectionState === "connected" ? config?.baseUrl : undefined}
           onOpenThread={(hit) => void openOrchestrationSession(hit.sessionId, hit.workspace)} />

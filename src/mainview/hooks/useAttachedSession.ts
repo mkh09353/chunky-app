@@ -48,6 +48,7 @@ import { ReplayReconciler } from "../lib/replayReconciler"
 import { installVisibilityWake, isIntentionalAbort, reconnectDelay, ReconnectWaker, sleepUntilWoken } from "../lib/reconnect"
 import { reresolveConnection, shouldReresolve } from "../lib/reresolve"
 import { consumeApiKeyRequest } from "../lib/apiKeyRequest"
+import { consumeSecretRequest } from "../lib/secretRequests"
 import { consumeAppOpenUrl } from "../lib/browserNav"
 import { rememberLastSession } from "../lib/desktopState"
 import type { SessionSummary } from "../lib/api"
@@ -570,7 +571,7 @@ export function useAttachedSession(deps: AttachedSessionDeps) {
         // The agent asking us to collect a provider API key. Live-only for the
         // same reason and then some: claimed here so neither the request nor
         // anything it leads to can become a transcript item.
-        if (consumeApiKeyRequest(ev)) { rememberEvent(ev); return }
+        if (consumeApiKeyRequest(ev) || consumeSecretRequest(ev)) { rememberEvent(ev); return }
         rememberEvent(ev, live.push(ev))
         return
       }
@@ -664,7 +665,7 @@ export function useAttachedSession(deps: AttachedSessionDeps) {
           return
         }
         if (consumeAppOpenUrl(ev)) { cacheVisible(machine?.visible ?? live.state); return }
-        if (consumeApiKeyRequest(ev)) { cacheVisible(machine?.visible ?? live.state); return }
+        if (consumeApiKeyRequest(ev) || consumeSecretRequest(ev)) { cacheVisible(machine?.visible ?? live.state); return }
       }
       const nextTranscript = machine ? machine.reduceVisible(ev) : live.push(ev)
       if (machine) live.publish(nextTranscript)

@@ -1,4 +1,4 @@
-import type { OrchestrationTask, OrchestrationTaskStatus, PendingRequest, PersonaUpdate, PreviewsEvent } from "@chunky/protocol"
+import type { OrchestrationTask, OrchestrationTaskStatus, PendingRequest, PersonaUpdate, PreviewsEvent, UsageHold } from "@chunky/protocol"
 import type { ToolSummary } from "./toolSummary"
 
 export interface Project {
@@ -143,6 +143,7 @@ export interface Thread {
   provider?: string
   taskStatus?: OrchestrationTaskStatus
   hasPendingRequest?: boolean
+  usageHold?: UsageHold
   personaId?: string
   userArchived?: boolean
   snoozedUntil?: number

@@ -408,6 +408,7 @@ export function sessionToThread(
     ...(s.provider ? { provider: s.provider } : {}),
     ...(s.taskStatus ? { taskStatus: s.taskStatus } : {}),
     ...(s.hasPendingRequest ? { hasPendingRequest: true } : {}),
+    ...(s.usageHold ? { usageHold: s.usageHold } : {}),
     ...(s.personaId ? { personaId: s.personaId } : {}),
     ...(s.userArchived !== undefined ? { userArchived: s.userArchived } : {}),
     ...(s.snoozedUntil !== undefined ? { snoozedUntil: s.snoozedUntil } : {}),
