@@ -52,7 +52,7 @@ export function createAppBrowserAnnouncer(deps: AppBrowserAnnouncerDeps): AppBro
     if (!baseUrl) return
     const target = await deps.resolveTarget(paneUrl)
     if (!isTarget(target)) return
-    const key = `${baseUrl}|${target.renderer}|${target.debuggable}|${target.cdpPort}`
+    const key = `${baseUrl}|${target.renderer}|${target.debuggable}|${target.cdpPort}|${target.targetId ?? ""}`
     if (key === lastKey) return
     await deps.post(baseUrl, target)
     lastKey = key

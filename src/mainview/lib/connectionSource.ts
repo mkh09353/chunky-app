@@ -13,7 +13,8 @@ export const VITE_DEV_ORIGINS = [
 ] as const
 
 export function isViteDevOrigin(origin: string | undefined | null): boolean {
-  return origin === "http://localhost:5173" || origin === "http://127.0.0.1:5173"
+  if (origin === "http://localhost:5173" || origin === "http://127.0.0.1:5173") return true
+  return Boolean(import.meta.env?.DEV && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin ?? ""))
 }
 
 /** True when this renderer is the Vite HMR / `dev:web` page. */

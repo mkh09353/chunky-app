@@ -1,4 +1,4 @@
-import type { OrchestrationTask, OrchestrationTaskStatus, PendingRequest, PersonaUpdate } from "@chunky/protocol"
+import type { OrchestrationTask, OrchestrationTaskStatus, PendingRequest, PersonaUpdate, PreviewsEvent } from "@chunky/protocol"
 import type { ToolSummary } from "./toolSummary"
 
 export interface Project {
@@ -96,6 +96,7 @@ export interface Message {
   task?: OrchestrationTask
   request?: PendingRequest
   personaUpdate?: PersonaUpdate
+  artifact?: PreviewsEvent
   /** Number of image attachments sent with a user message, when known. */
   imageCount?: number
   /** Server-injected message on the user role that no human typed — a detached

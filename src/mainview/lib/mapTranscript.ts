@@ -144,6 +144,10 @@ export function itemsToMessages(
   for (const [srcIndex, it] of items.entries()) {
     const before = asstBlocks.length
     switch (it.kind) {
+      case "artifact":
+        flushAssistant()
+        messages.push({ id: `artifact:${it.event.artifactId}`, role: "assistant", blocks: [], artifact: it.event })
+        break
       case "task":
         flushAssistant()
         messages.push({ id: `task:${it.task.taskId}`, role: "assistant", blocks: [], task: it.task })

@@ -103,8 +103,19 @@ export default defineConfig(({ command, mode }) => {
         changeOrigin: true,
         rewrite: (requestPath) => requestPath.replace(new RegExp(`^${devProxyPath}`), ""),
         configure(proxy) {
-          proxy.on("proxyReq", (proxyReq) => {
-            if (serverToken) proxyReq.setHeader("Authorization", `Bearer ${serverToken}`)
+          proxy.on("proxyReq", (proxyReq, request) => {
+            // Preview frames have opaque origins and never receive ambient
+            // proxy auth, including when they navigate themselves to /api.
+            const isRendererFetch = request.headers["x-chunky-dev-request"] === "1" &&
+              request.headers.origin !== "null" &&
+              (!request.headers["sec-fetch-site"] || request.headers["sec-fetch-site"] === "same-origin")
+            proxyReq.removeHeader("X-Chunky-Dev-Request")
+            if (serverToken && isRendererFetch && (!request.headers.origin || request.headers.origin === `http://${request.headers.host}`)) {
+              proxyReq.setHeader("Authorization", `Bearer ${serverToken}`)
+              // The proxy makes a same-origin browser request into a direct
+              // server request. Avoid pinning that server to one Vite port.
+              proxyReq.removeHeader("Origin")
+            }
           })
         },
       },
