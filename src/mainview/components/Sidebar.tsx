@@ -230,6 +230,7 @@ function ThreadRow({
           >
             {thread.title}
           </span>
+          {thread.hasPendingRequest && <span className="shrink-0 text-xs font-medium text-amber-700 dark:text-amber-300">Needs you</span>}
           {cold && (
             <span
               className="flex shrink-0 items-center text-muted-foreground/45"

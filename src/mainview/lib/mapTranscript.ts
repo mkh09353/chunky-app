@@ -148,6 +148,10 @@ export function itemsToMessages(
         flushAssistant()
         messages.push({ id: `task:${it.task.taskId}`, role: "assistant", blocks: [], task: it.task })
         break
+      case "request":
+        flushAssistant()
+        messages.push({ id: `request:${it.request.id}`, role: "assistant", blocks: [], request: it.request })
+        break
       case "persona-update":
         flushAssistant()
         messages.push({ id: `persona-update:${it.update.id}`, role: "assistant", blocks: [], personaUpdate: it.update })
@@ -399,6 +403,7 @@ export function sessionToThread(
     ...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : {}),
     ...(s.provider ? { provider: s.provider } : {}),
     ...(s.taskStatus ? { taskStatus: s.taskStatus } : {}),
+    ...(s.hasPendingRequest ? { hasPendingRequest: true } : {}),
     ...(s.personaId ? { personaId: s.personaId } : {}),
     ...(s.userArchived !== undefined ? { userArchived: s.userArchived } : {}),
     ...(s.snoozedUntil !== undefined ? { snoozedUntil: s.snoozedUntil } : {}),
@@ -453,7 +458,7 @@ export function streamingMessageId(messages: Message[], streaming: boolean): str
   if (!streaming) return null
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!
-    if (m.role === "assistant" && !m.task && !m.personaUpdate) return m.id
+    if (m.role === "assistant" && !m.task && !m.personaUpdate && !m.request) return m.id
   }
   return null
 }

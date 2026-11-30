@@ -40,6 +40,8 @@ import {
 import type { OnboardingResponse } from "./lib/configApi"
 import { ContextMeter } from "./components/ContextMeter"
 import { QueueChips } from "./components/QueueChips"
+import { RequestCard } from "./components/RequestCard"
+import { editQueuedPrompt, moveQueuedPrompt, resolveRequest } from "./lib/hitlApi"
 import { ActiveWorkersStrip } from "./components/ActiveWorkersStrip"
 import { TodosPanel } from "./components/TodosPanel"
 import { loadTerminalsOpen, TerminalDrawer } from "./components/TerminalDrawer"
@@ -1130,6 +1132,8 @@ export function App() {
   const liveUsage = live ? transcript.usage : null
   const liveCompacted = live ? transcript.compacted : 0
   const liveQueue = live ? transcript.queue.entries : []
+  const pendingRequests = live ? mainItems(transcript).flatMap((item) =>
+    item.kind === "request" && item.request.status === "pending" ? [item.request] : []) : []
   // Live-only port snapshot: empty in demo/offline mode and on any server that
   // never emits `ports.changed`, which simply hides the header trigger.
   const livePorts = live ? transcript.ports : []
@@ -3715,11 +3719,20 @@ export function App() {
                   onDismiss={dismissFireNudge}
                 />
                 <TodosPanel todos={liveTodos} />
+                {config && pendingRequests.length > 0 && (
+                  <div className="max-h-[45vh] space-y-2 overflow-y-auto">
+                    {pendingRequests.map((request) => (
+                      <RequestCard key={request.id} request={request} onResolve={(id, answers) => resolveRequest(config.baseUrl, id, answers)} />
+                    ))}
+                  </div>
+                )}
                 <QueueChips
                   entries={liveQueue}
                   running={streaming}
                   onSteer={live && config && sessionId ? handleQueueSteer : undefined}
                   onDelete={live && config && sessionId ? handleQueueDelete : undefined}
+                  onEdit={live && config && sessionId ? (entry, text) => editQueuedPrompt(config.baseUrl, sessionId, entry, text) : undefined}
+                  onMove={live && config && sessionId ? (entry, beforeId) => moveQueuedPrompt(config.baseUrl, sessionId, entry, beforeId) : undefined}
                 />
                 <QuickKeys
                   disabled={quickKeysDisabled}

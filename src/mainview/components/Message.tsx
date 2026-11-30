@@ -31,6 +31,7 @@ import type {
 } from "~/lib/mock"
 import { GitFork } from "lucide-react"
 import { TaskCard, TranscriptPersonaUpdate } from "./OrchestrationDetails"
+import { RequestSummary } from "./RequestCard"
 import chunkyLogo from "~/assets/chunky-logo.png"
 import type { ToolSummary } from "~/lib/toolSummary"
 import { groupStatus, groupSummary, toolKind } from "~/lib/toolSummary"
@@ -723,6 +724,7 @@ export function MessageView({
   }
 
   if (message.task) return <TaskCard task={message.task} />
+  if (message.request) return <RequestSummary request={message.request} />
   if (message.personaUpdate) return <TranscriptPersonaUpdate update={message.personaUpdate} />
 
   if (providerAuth) {

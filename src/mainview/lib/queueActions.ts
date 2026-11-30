@@ -16,6 +16,7 @@ import type { PromoteQueueResult } from "@chunky/protocol"
 export type QueueFollowUp =
   /** The server delivered it. Nothing left to do. */
   | "none"
+  | "queued"
   /** It was already drained into a run — it IS executing. Re-sending would
    *  duplicate the work, so the text is safe precisely by doing nothing. */
   | "already-running"
@@ -41,6 +42,8 @@ export function followUpFor(outcome: PromoteQueueResult["outcome"]): QueueFollow
   switch (outcome) {
     case "promoted":
       return "none"
+    case "queued":
+      return "queued"
     case "already-running":
       return "already-running"
     case "not-found":
@@ -51,6 +54,8 @@ export function followUpFor(outcome: PromoteQueueResult["outcome"]): QueueFollow
 /** Human wording for an outcome that didn't steer, shown on the chip. */
 export function followUpNotice(followUp: QueueFollowUp): string | null {
   switch (followUp) {
+    case "queued":
+      return "Moved to the front of the queue."
     case "already-running":
       return "That message already started running, so it can't be steered."
     case "resend":
