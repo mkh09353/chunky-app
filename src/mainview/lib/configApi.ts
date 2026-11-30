@@ -18,6 +18,10 @@ import type { ModelRow, ModelSelection } from "./api"
 export type {
   AuthLogoutResult,
   AuthTestResult,
+  ProviderAuthInfo,
+  ProviderAuthState,
+  ProviderAuthStatusResponse,
+  ProviderListRow,
   ProviderKeyRequest,
   ProviderKeyResponse,
   CacheGuardResponse,
@@ -43,6 +47,9 @@ import { ROUTES } from "@chunky/protocol"
 import type {
   AuthLogoutResult,
   AuthTestResult,
+  ProviderAuthInfo,
+  ProviderAuthStatusResponse,
+  ProviderListRow,
   ProviderKeyResponse,
   CacheGuardResponse,
   LoginInitiation,
@@ -204,12 +211,53 @@ export interface ProviderInfo {
   /** e.g. "subscription" | "api-key" | "free" — server-defined, optional. */
   billing?: string
   custom?: boolean
+  /**
+   * Verified sign-in state. Newer servers send it on every /api/providers row;
+   * older ones don't, and it is then SYNTHESIZED from `ready` + the billing
+   * heuristic the Providers card has always used (only subscription providers
+   * that aren't custom have an OAuth login flow).
+   */
+  auth: ProviderAuthInfo
 }
 
-export interface AuthStatus {
-  ready: boolean
-  /** Optional coarse state: "pending" | "authorized" | "error" | ... */
-  state?: string
+/**
+ * Normalize a wire `auth` block, or synthesize one for a server that predates
+ * it. `ready` is the row's readiness and the billing/custom hints only matter
+ * for the fallback (a newer server states `canLogin` itself).
+ */
+export function normalizeProviderAuth(
+  raw: unknown,
+  hints: { ready?: boolean; billing?: string; custom?: boolean; canLogin?: boolean } = {},
+): ProviderAuthInfo {
+  const ready = hints.ready === true
+  if (raw && typeof raw === "object") {
+    const o = raw as Record<string, unknown>
+    const state =
+      o.state === "ok" || o.state === "expired" || o.state === "missing" || o.state === "unknown"
+        ? o.state
+        : null
+    if (state) {
+      return {
+        state,
+        canLogin: o.canLogin === true,
+        ...(typeof o.detail === "string" && o.detail ? { detail: o.detail } : {}),
+        ...(typeof o.checkedAt === "number" ? { checkedAt: o.checkedAt } : {}),
+      }
+    }
+  }
+  return {
+    state: ready ? "ok" : "missing",
+    canLogin:
+      hints.canLogin ?? (hints.billing === "subscription" && hints.custom !== true),
+  }
+}
+
+/**
+ * GET /api/auth/:id/status. The wire shape plus a renderer-only `error`: old
+ * servers reported a failed login that way and the login poller still ends the
+ * flow on it, whereas the modern route answers with `auth` alone.
+ */
+export interface AuthStatus extends ProviderAuthStatusResponse {
   error?: string
 }
 
@@ -222,15 +270,30 @@ export interface CustomProviderInput {
 }
 
 export async function listProviders(): Promise<ProviderInfo[]> {
-  const data = await req<{ providers?: ProviderInfo[] }>("/api/providers")
-  return (data.providers ?? []).map((p) => ({
-    id: p.id,
-    label: p.label ?? providerLabel(p.id),
-    ready: p.ready === true,
+  const data = await req<{ providers?: (Partial<ProviderListRow> & { custom?: boolean })[] }>(
+    "/api/providers",
+  )
+  return (data.providers ?? []).map((p) => normalizeProviderRow(p))
+}
+
+/** One /api/providers row → ProviderInfo, tolerating an `auth`-less server. */
+export function normalizeProviderRow(
+  p: Partial<ProviderListRow> & { custom?: boolean },
+): ProviderInfo {
+  const ready = p.ready === true
+  return {
+    id: p.id ?? "",
+    label: p.label ?? providerLabel(p.id ?? ""),
+    ready,
     active: p.active === true,
-    billing: p.billing,
-    custom: p.custom,
-  }))
+    ...(p.billing !== undefined ? { billing: p.billing } : {}),
+    ...(p.custom !== undefined ? { custom: p.custom } : {}),
+    auth: normalizeProviderAuth(p.auth, {
+      ready,
+      ...(p.billing !== undefined ? { billing: p.billing } : {}),
+      ...(p.custom !== undefined ? { custom: p.custom } : {}),
+    }),
+  }
 }
 
 /** Start a provider login flow. Returns how the client should proceed. */
@@ -238,13 +301,27 @@ export async function startProviderLogin(provider: string): Promise<LoginInitiat
   return req<LoginInitiation>(`/api/auth/${encodeURIComponent(provider)}/login`, jsonInit("POST"))
 }
 
-/** Poll for a login flow's completion. */
+/** Cached verified sign-in state (never probes; POST /test forces one).
+ *  Also what the login flow polls for completion. */
 export async function getProviderAuthStatus(provider: string): Promise<AuthStatus> {
-  const data = await req<Partial<AuthStatus>>(`/api/auth/${encodeURIComponent(provider)}/status`)
+  // Route helper when this bundle's protocol has one, else the literal path:
+  // /status predates ROUTES.authStatus, so a stale bundle must not throw.
+  const path = routeFor(ROUTES, "authStatus", provider) ?? `/api/auth/${encodeURIComponent(provider)}/status`
+  const data = await req<Record<string, unknown>>(path)
+  return normalizeAuthStatus(data)
+}
+
+/** Wire body → AuthStatus. Old servers sent `{ ready, state: "authorized", error }`
+ *  and no `auth`; that shape has to keep meaning exactly what it did. */
+export function normalizeAuthStatus(data: unknown): AuthStatus {
+  const o = (data && typeof data === "object" ? data : {}) as Record<string, unknown>
+  const ready = o.ready === true || o.state === "authorized"
   return {
-    ready: data.ready === true || data.state === "authorized",
-    state: data.state,
-    error: data.error,
+    ready,
+    // A status route knows nothing about billing, so the synthesized fallback
+    // assumes a provider being asked about IS one that can log in.
+    auth: normalizeProviderAuth(o.auth, { ready, canLogin: true }),
+    ...(typeof o.error === "string" && o.error ? { error: o.error } : {}),
   }
 }
 
@@ -282,6 +359,7 @@ export const UNSUPPORTED_PROVIDER_KEY =
 export interface AuthRouteTable {
   authTest?: unknown
   authLogout?: unknown
+  authStatus?: unknown
   providerKey?: unknown
 }
 
@@ -298,6 +376,7 @@ export interface AuthRouteTable {
 interface RequiredAuthRoutes {
   authTest: (provider: string) => string
   authLogout: (provider: string) => string
+  authStatus: (provider: string) => string
   providerKey: (provider: string) => string
 }
 type Assert<T extends true> = T

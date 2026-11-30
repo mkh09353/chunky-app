@@ -144,6 +144,22 @@ export function itemsToMessages(
   for (const [srcIndex, it] of items.entries()) {
     const before = asstBlocks.length
     switch (it.kind) {
+      case "artifact":
+        flushAssistant()
+        messages.push({ id: `artifact:${it.event.artifactId}`, role: "assistant", blocks: [], artifact: it.event })
+        break
+      case "task":
+        flushAssistant()
+        messages.push({ id: `task:${it.task.taskId}`, role: "assistant", blocks: [], task: it.task })
+        break
+      case "request":
+        flushAssistant()
+        messages.push({ id: `request:${it.request.id}`, role: "assistant", blocks: [], request: it.request })
+        break
+      case "persona-update":
+        flushAssistant()
+        messages.push({ id: `persona-update:${it.update.id}`, role: "assistant", blocks: [], personaUpdate: it.update })
+        break
       case "user": {
         flushAssistant()
         messages.push({
@@ -204,6 +220,20 @@ export function itemsToMessages(
       }
       case "error": {
         flushAssistant()
+        // A tagged provider-auth failure is not prose the model produced: it is
+        // an actionable notice with its own row (icon + "Log in"), so it keeps
+        // the raw message and carries the provider instead of being wrapped in
+        // "**Error:**" markdown.
+        if (it.code === "provider-auth" && it.provider) {
+          messages.push({
+            id: nextId(),
+            role: "assistant",
+            model: modelName,
+            blocks: [{ type: "text", content: it.text }],
+            providerAuth: { provider: it.provider },
+          })
+          break
+        }
         messages.push({
           id: nextId(),
           role: "assistant",
@@ -374,6 +404,14 @@ export function sessionToThread(
     // values — that absence is exactly what keeps the sidebar flat.
     ...(s.branch ? { gitBranch: s.branch } : {}),
     ...(s.worktree?.path ? { worktreePath: s.worktree.path } : {}),
+    ...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : {}),
+    ...(s.provider ? { provider: s.provider } : {}),
+    ...(s.taskStatus ? { taskStatus: s.taskStatus } : {}),
+    ...(s.hasPendingRequest ? { hasPendingRequest: true } : {}),
+    ...(s.usageHold ? { usageHold: s.usageHold } : {}),
+    ...(s.personaId ? { personaId: s.personaId } : {}),
+    ...(s.userArchived !== undefined ? { userArchived: s.userArchived } : {}),
+    ...(s.snoozedUntil !== undefined ? { snoozedUntil: s.snoozedUntil } : {}),
     messages: opts.messages ?? [],
   }
 }
@@ -425,7 +463,7 @@ export function streamingMessageId(messages: Message[], streaming: boolean): str
   if (!streaming) return null
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!
-    if (m.role === "assistant") return m.id
+    if (m.role === "assistant" && !m.task && !m.personaUpdate && !m.request) return m.id
   }
   return null
 }

@@ -1,3 +1,4 @@
+import { ArtifactCard } from "./ArtifactCard"
 import {
   Bell,
   Bot,
@@ -9,6 +10,7 @@ import {
   FileDiff,
   FileText,
   Folder,
+  KeyRound,
   Loader2,
   Paperclip,
   RefreshCw,
@@ -28,6 +30,9 @@ import type {
   MessageBlock,
   ToolBlockData,
 } from "~/lib/mock"
+import { GitFork } from "lucide-react"
+import { TaskCard, TranscriptPersonaUpdate } from "./OrchestrationDetails"
+import { RequestSummary } from "./RequestCard"
 import chunkyLogo from "~/assets/chunky-logo.png"
 import type { ToolSummary } from "~/lib/toolSummary"
 import { groupStatus, groupSummary, toolKind } from "~/lib/toolSummary"
@@ -36,6 +41,8 @@ import { Markdown } from "~/lib/markdown"
 import { CodeBlock } from "./CodeBlock"
 import { LiveRunSection, useLiveRuns } from "./LiveRun"
 import { stopTargetOf } from "~/lib/runs"
+import { NO_DRAG_REGION } from "~/lib/dragRegion"
+import { useProviderAuthAction } from "~/lib/providerAuthContext"
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip"
 
 /** Collapsible "Worked for 3m 11s ›" divider between the prompt and the reply. */
@@ -640,6 +647,53 @@ function AssistantBlock({
 const ACTION_ROW_REVEAL =
   "opacity-0 transition-opacity group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 [@media(hover:none)]:opacity-100"
 
+/**
+ * A `provider-auth` error: the provider's sign-in is expired or missing, which
+ * the user can fix in one click. It is deliberately NOT an assistant bubble and
+ * not "**Error:** …" markdown — it reads as a neutral system notice with the
+ * action attached, in the same indented column the other notices use.
+ *
+ * Old transcripts keep these items forever, so the action only appears while
+ * that provider actually still needs a login; once it is signed in the row says
+ * so quietly and stays historical.
+ */
+function ProviderAuthNotice({ provider, blocks }: { provider: string; blocks: MessageBlock[] }) {
+  const action = useProviderAuthAction()
+  const mine = action?.provider === provider
+  const canLogIn = mine && action?.needsLogin === true
+  const busy = mine && action?.busy === true
+  const label = mine && action?.label ? action.label : provider
+  return (
+    <div className="flex min-w-0 px-1">
+      <div className="ml-[2.875rem] flex min-w-0 max-w-[min(72rem,100%)] flex-wrap items-start gap-x-3 gap-y-1.5 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[12.5px] leading-[1.5] text-muted-foreground">
+        <KeyRound className="mt-[3px] size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+        <div className="min-w-0 flex-1">
+          {blocks.map((block, bi) => (
+            <p key={bi} className="min-w-0 whitespace-pre-wrap break-words">
+              {block.content}
+            </p>
+          ))}
+        </div>
+        {canLogIn ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => action?.onLogin()}
+            className={cn(
+              NO_DRAG_REGION,
+              "shrink-0 cursor-pointer rounded-full bg-amber-500/15 px-2.5 py-0.5 font-medium text-[11px] text-amber-700 outline-none motion-safe:transition-colors hover:bg-amber-500/25 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60 dark:text-amber-300",
+            )}
+          >
+            {busy ? "Signing in…" : `Log in to ${label}`}
+          </button>
+        ) : mine ? (
+          <span className="shrink-0 text-[11px] text-muted-foreground/70">Signed in</span>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
 export function MessageView({
   message,
   streaming,
@@ -653,6 +707,7 @@ export function MessageView({
 }) {
   const [copied, setCopied] = useState(false)
   const notice = message.notice
+  const providerAuth = message.providerAuth
   // A notice is still a user-role item on the wire; it is just not something a
   // human said, so it never wears the "You" bubble.
   const isUser = message.role === "user" && !notice
@@ -669,13 +724,24 @@ export function MessageView({
     setTimeout(() => setCopied(false), 1400)
   }
 
+  if (message.artifact) return <ArtifactCard artifact={message.artifact} />
+  if (message.task) return <TaskCard task={message.task} />
+  if (message.request) return <RequestSummary request={message.request} />
+  if (message.personaUpdate) return <TranscriptPersonaUpdate update={message.personaUpdate} />
+
+  if (providerAuth) {
+    return <ProviderAuthNotice provider={providerAuth.provider} blocks={blocks} />
+  }
+
   if (notice) {
+    const taskReport = notice.from.startsWith("task ")
+    const NoticeIcon = taskReport ? GitFork : Bell
     return (
       <div className="flex min-w-0 px-1">
         {/* Indented to the text column (avatar 2rem + gap 0.875rem) so it reads
             as part of the conversation without claiming a speaker. */}
-        <div className="ml-[2.875rem] flex min-w-0 max-w-[min(72rem,100%)] items-start gap-2 rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-[12.5px] leading-[1.5] text-muted-foreground">
-          <Bell className="mt-[3px] size-3.5 shrink-0 opacity-70" />
+        <div className={cn("ml-[2.875rem] flex min-w-0 max-w-[min(72rem,100%)] items-start gap-2 rounded-lg border px-3 py-2 text-[12.5px] leading-[1.5] text-muted-foreground", taskReport ? "border-primary/30 bg-primary/5" : "border-border/60 bg-muted/30")}>
+          <NoticeIcon className={cn("mt-[3px] size-3.5 shrink-0", taskReport ? "text-primary" : "opacity-70")} />
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
             <span className="rounded-full border border-border bg-card/70 px-2 py-0.5 font-medium text-[10.5px] text-muted-foreground">
               {notice.from}

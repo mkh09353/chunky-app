@@ -2,11 +2,14 @@ import {
   Archive,
   ArchiveRestore,
   BarChart3,
+  CalendarClock,
+  Clock,
   FlaskConical,
   ChevronDown,
   GitBranch,
   History,
   House,
+  Hourglass,
   Inbox,
   Mail,
   MailOpen,
@@ -16,9 +19,11 @@ import {
   PinOff,
   Search,
   Settings,
+  Users,
 } from "lucide-react"
 import {
   useCallback,
+  useContext,
   useMemo,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -27,11 +32,13 @@ import {
 import type { Project, Thread, ThreadStatus } from "~/lib/mock"
 import { useArchivedSessions } from "~/lib/archivedSessions"
 import { avatarInitial, resolveDisplayName } from "~/lib/identity"
-import { collapseList } from "~/lib/sessionList"
+import type { ThreadOrganizeInput } from "@chunky/protocol"
 import { mergeColdThreads } from "~/lib/coldSessions"
 import { partitionPinned, type SessionPins } from "~/lib/sessionPins"
 import { groupByWorktree } from "~/lib/sessionGroups"
 import { cn } from "~/lib/cn"
+import { harnessLabel, nestSessions } from "~/lib/orchestration"
+import { HarnessBadge, OrchestrationContext, TaskStatus } from "./OrchestrationDetails"
 import { isBrowserDevLabel } from "~/lib/connectionSource"
 import { DRAG_REGION, NO_DRAG_REGION } from "~/lib/dragRegion"
 import { Kbd } from "./ui/kbd"
@@ -116,6 +123,7 @@ function ThreadRow({
   onUnreadChange,
   unreadMarked,
   onToggleArchive,
+  onSnooze,
   archived = false,
   cold = false,
   onSettledChange,
@@ -132,8 +140,8 @@ function ThreadRow({
   onUnreadChange?: (unread: boolean) => void
   /** Source-of-truth marker, including an active settled thread presented as idle. */
   unreadMarked?: boolean
-  /** Local-only archive toggle; omitted → no archive affordance on the row. */
   onToggleArchive?: () => void
+  onSnooze?: (until?: string) => void
   archived?: boolean
   /** Archived by the SERVER (cold storage), not by this device: the row is
    *  read-only here — it carries a muted marker and no un-archive toggle. */
@@ -150,12 +158,16 @@ function ThreadRow({
   /** Only when the list can span repos: name the one this row belongs to. */
   showProject?: boolean
 }) {
+  const orchestration = useContext(OrchestrationContext)
+  const persona = thread.personaId ? orchestration?.personas.get(thread.personaId) : undefined
+  const personaLabel = persona ? [persona.emoji, `@${persona.handle}`].filter(Boolean).join(" ") : undefined
+  const ownerLabel = personaLabel === thread.title ? undefined : personaLabel
   const unread = unreadMarked ?? (thread.status.kind === "done" && thread.status.unread === true)
   // A running thread has no shelf actions and no read state to set: it is busy,
   // and the lifecycle rules would hand it straight back anyway.
   const canMarkUnread = thread.status.kind !== "working"
   const canChangeShelf = thread.status.kind !== "working"
-  const dotStatus: ThreadStatus = unread ? { kind: "done", unread: true } : thread.status
+  const dotStatus: ThreadStatus = unread && thread.status.kind !== "working" ? { kind: "done", unread: true } : thread.status
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
   const menuX = menuPoint?.x ?? 0
   const menuY = menuPoint?.y ?? 0
@@ -170,7 +182,7 @@ function ThreadRow({
   // Pinning is presentation, not lifecycle: a running thread can be pinned too,
   // so this item has no status condition of its own.
   const showPinItem = !!onPinnedChange
-  const hasMenu = showUnreadItem || showShelfItem || showPinItem
+  const hasMenu = showUnreadItem || showShelfItem || showPinItem || !!onSnooze || !!onToggleArchive
   const openMenu = useCallback(
     (event: ReactMouseEvent) => {
       if (!hasMenu) return
@@ -204,7 +216,14 @@ function ThreadRow({
         {/* One line: what it is, and when it last moved. The repo it belongs to
             is the tab overhead, and "Done" is the absence of a dot. */}
         <div className="flex w-full items-center gap-2">
-          <StatusDot status={dotStatus} />
+          {thread.usageHold ? (
+            <span title="Waiting for provider usage limit" className="text-amber-600 dark:text-amber-400">
+              <Hourglass className="size-3.5" aria-label="On usage hold" />
+            </span>
+          ) : <>
+            {(!thread.taskStatus || unread) && <StatusDot status={dotStatus} />}
+            {thread.taskStatus && <TaskStatus status={thread.taskStatus} compact />}
+          </>}
           <span
             className={cn(
               "min-w-0 flex-1 truncate leading-tight",
@@ -218,6 +237,7 @@ function ThreadRow({
           >
             {thread.title}
           </span>
+          {thread.hasPendingRequest && <span className="shrink-0 text-xs font-medium text-amber-700 dark:text-amber-300">Needs you</span>}
           {cold && (
             <span
               className="flex shrink-0 items-center text-muted-foreground/45"
@@ -236,6 +256,12 @@ function ThreadRow({
             {thread.updated}
           </span>
         </div>
+        {(harnessLabel(thread.provider) || ownerLabel) && (
+          <div className="flex min-w-0 items-center gap-1.5 ps-5">
+            <HarnessBadge provider={thread.provider} />
+            {ownerLabel && <span className="truncate text-[11px] text-muted-foreground">{ownerLabel}</span>}
+          </div>
+        )}
         {showProject && (
           <span className="flex min-w-0 items-center gap-1.5 ps-5 text-[11px] text-muted-foreground/60">
             <RepoMark mark={project?.mark ?? "?"} />
@@ -266,7 +292,7 @@ function ThreadRow({
           >
             {archived ? <ArchiveRestore className="size-3.5" /> : <Archive className="size-3.5" />}
           </TooltipTrigger>
-          <TooltipPopup>{archived ? "Unarchive" : "Archive (this device only)"}</TooltipPopup>
+          <TooltipPopup>{archived ? "Unarchive" : thread.userArchived !== undefined ? "Archive" : "Archive (this device only)"}</TooltipPopup>
         </Tooltip>
       )}
       {menuPoint && hasMenu && (
@@ -317,6 +343,30 @@ function ThreadRow({
                 {pinned ? "Unpin" : "Pin to top"}
               </DropdownMenuItem>
             )}
+            {onSnooze && !archived && (
+              thread.snoozedUntil ? (
+                <DropdownMenuItem onClick={() => { onSnooze(); setMenuPoint(null) }}>
+                  <Clock /> Unsnooze
+                </DropdownMenuItem>
+              ) : (
+                <>
+                  {[{ label: "1 hour", hours: 1 }, { label: "1 day", hours: 24 }].map(({ label, hours }) => (
+                    <DropdownMenuItem key={hours} onClick={() => {
+                      onSnooze(new Date(Date.now() + hours * 3_600_000).toISOString())
+                      setMenuPoint(null)
+                    }}>
+                      <Clock /> Snooze for {label}
+                    </DropdownMenuItem>
+                  ))}
+                </>
+              )
+            )}
+            {onToggleArchive && (
+              <DropdownMenuItem onClick={() => { onToggleArchive(); setMenuPoint(null) }}>
+                {archived ? <ArchiveRestore /> : <Archive />}
+                {archived ? "Unarchive" : "Archive"}
+              </DropdownMenuItem>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       )}
@@ -338,6 +388,10 @@ export function Sidebar({
   usageActive = false,
   onOpenEvals,
   evalsActive = false,
+  onOpenPersonas,
+  personasActive = false,
+  onOpenSchedules,
+  schedulesActive = false,
   onOpenSettings,
   onOpenPalette,
   connectionLabel,
@@ -349,6 +403,7 @@ export function Sidebar({
   onThreadSettledChange,
   pinnedThreadIds,
   onThreadPinnedChange,
+  onOrganizeThread,
   prWidget,
   showProjects = false,
   coldThreads,
@@ -384,6 +439,10 @@ export function Sidebar({
   onOpenEvals?: () => void
   /** Evals currently owns the main panel. */
   evalsActive?: boolean
+  onOpenPersonas?: () => void
+  personasActive?: boolean
+  onOpenSchedules?: () => void
+  schedulesActive?: boolean
   onOpenSettings: () => void
   onOpenPalette: () => void
   /** Optional connection badge in the footer. Browser-dev uses "Dev web · host:port". */
@@ -407,6 +466,7 @@ export function Sidebar({
   pinnedThreadIds?: SessionPins
   /** Pin a thread to the top of the list, or release it. */
   onThreadPinnedChange?: (id: string, pinned: boolean) => void
+  onOrganizeThread?: (id: string, input: ThreadOrganizeInput) => void
   /** Pinned above the footer, outside the scroll area (the PR reviews widget). */
   prWidget?: ReactNode
   /** Server-archived (cold) rows for the ACTIVE repo, fetched on demand by the
@@ -423,29 +483,23 @@ export function Sidebar({
   const [query, setQuery] = useState("")
   const [archivedOpen, setArchivedOpen] = useState(false)
   const [settledExpanded, setSettledExpanded] = useState(false)
+  const [snoozedExpanded, setSnoozedExpanded] = useState(false)
+  const [collapsedParents, setCollapsedParents] = useState<ReadonlySet<string>>(new Set())
   const { archived: archivedIds, toggle: toggleArchived } = useArchivedSessions()
   const projectOf = useMemo(
     () => new Map(projects.map((p) => [p.id, p])),
     [projects],
   )
 
-  // Two different things, deliberately kept apart: SETTLED recedes into the
-  // history shelf but is still listed, ARCHIVED disappears from the sidebar
-  // until its section is opened. Archiving is a local view filter that composes
-  // with search: the archived section shows only archived threads that also
-  // match the query.
-  //
-  // Shelf membership comes from the lifecycle classifier (App), never from the
-  // row's presentation status — a finished-but-unread run is presented as done
-  // and still belongs in the working list. Demo mode has no classifier, so it
-  // keeps the old status-shaped split.
+  const isArchived = useCallback((thread: Thread) => thread.userArchived ?? archivedIds.has(thread.id), [archivedIds])
+
   const isSettled = useCallback(
     (t: Thread) =>
       settledThreadIds ? settledThreadIds.has(t.id) : t.status.kind === "done",
     [settledThreadIds],
   )
 
-  const { pinned, active, settled, archived } = useMemo(() => {
+  const { pinned, active, settled, snoozed, archived, children } = useMemo(() => {
     const q = query.trim().toLowerCase()
     const match = (t: Thread) => {
       if (!q) return true
@@ -458,18 +512,31 @@ export function Sidebar({
     }
     // Search first, so the pinned block narrows with everything else.
     const list = threads.filter(match)
-    const visible = list.filter((t) => !archivedIds.has(t.id))
-    // Pins are pulled out BEFORE the shelf split, so a pinned thread shows at
-    // the top whether it is working, settled or idle. Archiving still wins: it
-    // is the gesture that puts a row away, and a pin must not undo it.
-    const { pinned: pinnedRows, rest } = partitionPinned(visible, pinnedThreadIds ?? new Map())
+    const visible = list.filter((thread) => !isArchived(thread))
+    const snoozed = nestSessions(visible.filter((thread) => thread.snoozedUntil !== undefined))
+    const ready = visible.filter((thread) => thread.snoozedUntil === undefined)
+    const serverSettled = nestSessions(ready.filter((thread) => thread.userArchived !== undefined && isSettled(thread)))
+    const tree = nestSessions(ready
+      .filter((thread) => thread.userArchived === undefined || !isSettled(thread))
+      .map((thread) => thread.userArchived !== undefined && pinnedThreadIds?.has(thread.id)
+        ? { ...thread, parentSessionId: undefined }
+        : thread))
+    const { pinned: pinnedRows, rest } = partitionPinned(tree.roots, pinnedThreadIds ?? new Map())
+    const isSettledBranch = (thread: Thread): boolean => isSettled(thread) &&
+      !pinnedThreadIds?.has(thread.id) &&
+      (tree.children.get(thread.id)?.every(isSettledBranch) ?? true)
+    const active: Thread[] = []
+    const settled: Thread[] = []
+    for (const thread of rest) (isSettledBranch(thread) ? settled : active).push(thread)
     return {
       pinned: pinnedRows,
-      active: rest.filter((t) => !isSettled(t)),
-      settled: rest.filter((t) => isSettled(t)),
-      archived: list.filter((t) => archivedIds.has(t.id)),
+      children: new Map([...tree.children, ...serverSettled.children, ...snoozed.children]),
+      active,
+      settled: [...serverSettled.roots, ...settled],
+      snoozed: snoozed.roots,
+      archived: list.filter(isArchived),
     }
-  }, [threads, query, projectOf, archivedIds, isSettled, pinnedThreadIds])
+  }, [threads, query, projectOf, isArchived, isSettled, pinnedThreadIds])
 
   // Cold rows join the archived section BELOW the device-archived ones. Same
   // search filter (so narrowing narrows both), deduped against what is already
@@ -496,13 +563,6 @@ export function Sidebar({
     })
   }, [onArchivedOpen])
 
-  // Old settled threads are history, not a working list: show a screenful and
-  // let the reader ask for the rest. Selection order stays the server's.
-  const { visible: settledVisible, hidden: settledHidden } = useMemo(
-    () => collapseList(settled, settledExpanded),
-    [settled, settledExpanded],
-  )
-
   // Second grouping level, and ONLY when the repo has earned it: null means the
   // working list renders exactly as it did before worktrees existed (see
   // lib/sessionGroups). Deliberately computed from `active`, i.e. AFTER the
@@ -511,44 +571,67 @@ export function Sidebar({
   // there is noise.
   const activeGroups = useMemo(() => groupByWorktree(active), [active])
 
-  // One definition of a working-list row, shared by the flat and grouped paths
-  // so the two can never drift apart.
-  const renderThread = useCallback(
-    (t: Thread) => (
-      <ThreadRow
-        key={t.id}
-        thread={t}
-        project={projectOf.get(t.projectId)}
-        active={t.id === activeThreadId}
-        onSelect={() => onSelectThread(t.id)}
-        onRename={() => onRenameThread?.(t.id)}
-        onUnreadChange={onThreadUnreadChange ? (unread) => onThreadUnreadChange(t.id, unread) : undefined}
-        unreadMarked={unreadThreadIds?.has(t.id)}
-        onToggleArchive={() => toggleArchived(t.id)}
-        onSettledChange={
-          onThreadSettledChange ? (next) => onThreadSettledChange(t.id, next) : undefined
-        }
-        onPinnedChange={
-          onThreadPinnedChange ? (next) => onThreadPinnedChange(t.id, next) : undefined
-        }
-        pinned={pinnedThreadIds?.has(t.id) ?? false}
-        showProject={showProjects}
-      />
-    ),
-    [
-      projectOf,
-      activeThreadId,
-      onSelectThread,
-      onRenameThread,
-      onThreadUnreadChange,
-      unreadThreadIds,
-      toggleArchived,
-      onThreadSettledChange,
-      onThreadPinnedChange,
-      pinnedThreadIds,
-      showProjects,
-    ],
-  )
+  const archivedTree = useMemo(() => nestSessions([...archived, ...coldVisible]), [archived, coldVisible])
+
+  function renderBranch(thread: Thread, childrenByParent: ReadonlyMap<string, Thread[]>, depth = 0, inArchive = false) {
+    const id = thread.id
+    const nested = childrenByParent.get(id)
+    const ordered = nested && pinnedThreadIds && !inArchive ? partitionPinned(nested, pinnedThreadIds) : undefined
+    const descendants = ordered ? [...ordered.pinned, ...ordered.rest] : nested
+    const expanded = !collapsedParents.has(id)
+    const readOnly = thread.cold === true
+    const serverOrganization = !readOnly && thread.userArchived !== undefined ? onOrganizeThread : undefined
+    return (
+      <div key={id}>
+        <div className="flex min-w-0 items-start" style={{ paddingInlineStart: Math.min(depth, 5) * 12 }}>
+          {nested && (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-label={`${expanded ? "Collapse" : "Expand"} tasks for ${thread.title}`}
+              className="mt-0.5 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => setCollapsedParents((current) => {
+                const next = new Set(current)
+                if (next.has(id)) next.delete(id)
+                else next.add(id)
+                return next
+              })}
+            >
+              <ChevronDown className={cn("size-3.5 transition-transform", !expanded && "-rotate-90")} />
+            </button>
+          )}
+          <div className="min-w-0 flex-1">
+            <ThreadRow
+              thread={thread}
+              project={projectOf.get(thread.projectId)}
+              active={id === activeThreadId}
+              onSelect={() => onSelectThread(id)}
+              onRename={readOnly ? undefined : () => onRenameThread?.(id)}
+              onUnreadChange={!readOnly && onThreadUnreadChange ? (unread) => onThreadUnreadChange(id, unread) : undefined}
+              unreadMarked={unreadThreadIds?.has(id)}
+              onToggleArchive={readOnly ? undefined : () => {
+                if (serverOrganization) serverOrganization(id, { action: inArchive ? "unarchive" : "archive" })
+                else toggleArchived(id)
+              }}
+              onSnooze={serverOrganization ? (until) => serverOrganization(id, {
+                action: until ? "snooze" : "unsnooze", snoozedUntil: until,
+              }) : undefined}
+              onSettledChange={!readOnly && onThreadSettledChange ? (next) => onThreadSettledChange(id, next) : undefined}
+              onPinnedChange={!readOnly && onThreadPinnedChange ? (next) => onThreadPinnedChange(id, next) : undefined}
+              pinned={pinnedThreadIds?.has(id) ?? false}
+              settled={!readOnly && isSettled(thread)}
+              archived={inArchive}
+              cold={readOnly}
+              showProject={showProjects}
+            />
+          </div>
+        </div>
+        {expanded && descendants?.map((child) => renderBranch(child, childrenByParent, depth + 1, inArchive))}
+      </div>
+    )
+  }
+
+  const renderThread = (thread: Thread) => renderBranch(thread, children)
 
   return (
     <aside className="relative flex h-full w-72 shrink-0 flex-col overflow-hidden bg-transparent text-sidebar-foreground">
@@ -670,6 +753,7 @@ export function Sidebar({
               <TooltipPopup>Evals</TooltipPopup>
             </Tooltip>
           )}
+
         </div>
       </div>
 
@@ -723,30 +807,7 @@ export function Sidebar({
               </span>
             </div>
             <div className="mb-1 flex flex-col gap-0.5">
-              {pinned.map((t) => (
-                <ThreadRow
-                  key={t.id}
-                  thread={t}
-                  project={projectOf.get(t.projectId)}
-                  active={t.id === activeThreadId}
-                  onSelect={() => onSelectThread(t.id)}
-                  onRename={() => onRenameThread?.(t.id)}
-                  onUnreadChange={onThreadUnreadChange ? (unread) => onThreadUnreadChange(t.id, unread) : undefined}
-                  unreadMarked={unreadThreadIds?.has(t.id)}
-                  onToggleArchive={() => toggleArchived(t.id)}
-                  onSettledChange={
-                    onThreadSettledChange ? (next) => onThreadSettledChange(t.id, next) : undefined
-                  }
-                  onPinnedChange={
-                    onThreadPinnedChange ? (next) => onThreadPinnedChange(t.id, next) : undefined
-                  }
-                  pinned
-                  // A pinned row keeps its shelf presentation, so a pinned piece
-                  // of history still reads as history.
-                  settled={isSettled(t)}
-                  showProject={showProjects}
-                />
-              ))}
+              {pinned.map(renderThread)}
             </div>
           </>
         )}
@@ -768,53 +829,27 @@ export function Sidebar({
           <div className="flex flex-col gap-0.5">{active.map(renderThread)}</div>
         )}
 
-        {settled.length > 0 && (
-          <>
-            <div className="flex items-center gap-2 px-2.5 pt-4 pb-1.5">
-              <span className="font-medium text-[10.5px] text-muted-foreground/60 uppercase tracking-[0.08em]">
-                Settled
-              </span>
+        {([
+          { label: "Snoozed", rows: snoozed, open: snoozedExpanded, setOpen: setSnoozedExpanded },
+          { label: "Settled", rows: settled, open: settledExpanded, setOpen: setSettledExpanded },
+        ]).map(({ label, rows, open, setOpen }) => rows.length > 0 && (
+          <section key={label}>
+            <button
+              type="button"
+              onClick={() => setOpen((value) => !value)}
+              aria-expanded={open}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 pt-4 pb-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
+              <ChevronDown className={cn("size-3 text-muted-foreground/60 transition-transform", !open && "-rotate-90")} />
+              <span className="font-medium text-[10.5px] text-muted-foreground/60 uppercase tracking-[0.08em]">{label}</span>
               <span className="h-px flex-1 bg-border/60" />
-              <span className="text-[10.5px] text-muted-foreground/40 tabular-nums">
-                {settled.length}
-              </span>
-            </div>
-            <div className="flex flex-col gap-0.5">
-              {settledVisible.map((t) => (
-                <ThreadRow
-                  key={t.id}
-                  thread={t}
-                  project={projectOf.get(t.projectId)}
-                  active={t.id === activeThreadId}
-                  onSelect={() => onSelectThread(t.id)}
-                  onRename={() => onRenameThread?.(t.id)}
-                  onUnreadChange={onThreadUnreadChange ? (unread) => onThreadUnreadChange(t.id, unread) : undefined}
-                  unreadMarked={unreadThreadIds?.has(t.id)}
-                  onToggleArchive={() => toggleArchived(t.id)}
-                  onSettledChange={
-                    onThreadSettledChange ? (next) => onThreadSettledChange(t.id, next) : undefined
-                  }
-                  onPinnedChange={
-                    onThreadPinnedChange ? (next) => onThreadPinnedChange(t.id, next) : undefined
-                  }
-                  settled
-                  showProject={showProjects}
-                />
-              ))}
-            </div>
-            {(settledHidden > 0 || settledExpanded) && (
-              <button
-                type="button"
-                onClick={() => setSettledExpanded((open) => !open)}
-                className="mt-0.5 w-full cursor-pointer rounded-md px-2.5 py-1 text-left text-[11px] text-muted-foreground/70 outline-none transition-colors hover:bg-sidebar-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-              >
-                {settledExpanded ? "Show less" : `Show ${settledHidden} more`}
-              </button>
-            )}
-          </>
-        )}
+              <span className="text-[10.5px] text-muted-foreground/40 tabular-nums">{rows.length}</span>
+            </button>
+            {open && <div className="flex flex-col gap-0.5">{rows.map(renderThread)}</div>}
+          </section>
+        ))}
 
-        {pinned.length === 0 && active.length === 0 && settled.length === 0 && (
+        {pinned.length === 0 && active.length === 0 && settled.length === 0 && snoozed.length === 0 && (
           <p className="px-3 py-8 text-center text-[12px] text-muted-foreground/60">
             {query.trim()
               ? `No threads match “${query}”.`
@@ -853,42 +888,7 @@ export function Sidebar({
             </button>
             {archivedOpen && (
               <div className="flex flex-col gap-0.5">
-                {archived.map((t) => (
-                  <ThreadRow
-                    key={t.id}
-                    thread={t}
-                    project={projectOf.get(t.projectId)}
-                    active={t.id === activeThreadId}
-                    onSelect={() => onSelectThread(t.id)}
-                    onRename={() => onRenameThread?.(t.id)}
-                    onUnreadChange={onThreadUnreadChange ? (unread) => onThreadUnreadChange(t.id, unread) : undefined}
-                    unreadMarked={unreadThreadIds?.has(t.id)}
-                    onToggleArchive={() => toggleArchived(t.id)}
-                    onSettledChange={
-                      onThreadSettledChange ? (next) => onThreadSettledChange(t.id, next) : undefined
-                    }
-                    onPinnedChange={
-                      onThreadPinnedChange ? (next) => onThreadPinnedChange(t.id, next) : undefined
-                    }
-                    pinned={pinnedThreadIds?.has(t.id) ?? false}
-                    settled={isSettled(t)}
-                    archived
-                  />
-                ))}
-                {/* Server-archived rows: read-only here (no device toggle, no
-                    shelf/pin actions — they are not in the live list). */}
-                {coldVisible.map((t) => (
-                  <ThreadRow
-                    key={t.id}
-                    thread={t}
-                    project={projectOf.get(t.projectId)}
-                    active={t.id === activeThreadId}
-                    onSelect={() => onSelectThread(t.id)}
-                    archived
-                    cold
-                    showProject={showProjects}
-                  />
-                ))}
+                {archivedTree.roots.map((thread) => renderBranch(thread, archivedTree.children, 0, true))}
                 {coldLoading && (
                   <div className="flex items-center gap-2 px-2.5 py-1.5 text-[11px] text-muted-foreground/60">
                     <span className="size-3 animate-spin rounded-full border border-muted-foreground/30 border-t-transparent" />
@@ -935,12 +935,59 @@ export function Sidebar({
             </span>
           )}
         </div>
+        {onOpenSchedules && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  onClick={onOpenSchedules}
+                  aria-pressed={schedulesActive}
+                  aria-label="Schedules"
+                  className={cn(
+                    NO_DRAG_REGION,
+                    "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                    schedulesActive ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                  )}
+                />
+              }
+            >
+              <CalendarClock className="size-4" />
+            </TooltipTrigger>
+            <TooltipPopup>Schedules</TooltipPopup>
+          </Tooltip>
+        )}
+        {onOpenPersonas && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  onClick={onOpenPersonas}
+                  aria-pressed={personasActive}
+                  aria-label="Personas"
+                  className={cn(
+                    NO_DRAG_REGION,
+                    "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                    personasActive
+                      ? "bg-primary/10 text-primary"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                  )}
+                />
+              }
+            >
+              <Users className="size-4" />
+            </TooltipTrigger>
+            <TooltipPopup>Personas</TooltipPopup>
+          </Tooltip>
+        )}
         <Tooltip>
           <TooltipTrigger
             render={
               <button
                 type="button"
                 onClick={onOpenSettings}
+                aria-label="Settings"
                 className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
               />
             }

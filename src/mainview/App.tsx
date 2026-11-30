@@ -1,7 +1,14 @@
+import type { ThreadOrganizeInput } from "@chunky/protocol"
+import { organizeSession } from "./lib/lifecycleApi"
+import { SchedulesView } from "./components/SchedulesView"
+import type { HarnessInfo, Persona } from "@chunky/protocol"
+import { findSessionSummary, isHarnessInfo, listHarnesses, listPersonas } from "./lib/orchestrationApi"
 import { AlertCircle, EyeOff, WifiOff } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ChatTopBar, ChatView } from "./components/ChatView"
 import { CommandPalette } from "./components/CommandPalette"
+import { OrchestrationContext, SessionTaskLinks } from "./components/OrchestrationDetails"
+import { PersonasView } from "./components/PersonasView"
 import { SessionPortsPopover } from "./components/SessionPortsPopover"
 import { VoiceButton } from "./components/VoiceButton"
 import { VoiceHud } from "./components/VoiceHud"
@@ -19,6 +26,10 @@ import {
   OnboardingWizard,
 } from "./components/settings/OnboardingWizard"
 import { FireNudge } from "./components/FireNudge"
+import { ProviderAuthBanner } from "./components/ProviderAuthBanner"
+import { useProviderAuthStatus } from "./hooks/useProviderAuthStatus"
+import { providerAuthErrorSignal } from "./lib/providerAuth"
+import { ProviderAuthProvider } from "./lib/providerAuthContext"
 import {
   fireNudgeCopy,
   fireNudgeMode,
@@ -29,6 +40,8 @@ import {
 import type { OnboardingResponse } from "./lib/configApi"
 import { ContextMeter } from "./components/ContextMeter"
 import { QueueChips } from "./components/QueueChips"
+import { RequestCard } from "./components/RequestCard"
+import { editQueuedPrompt, moveQueuedPrompt, resolveRequest } from "./lib/hitlApi"
 import { ActiveWorkersStrip } from "./components/ActiveWorkersStrip"
 import { TodosPanel } from "./components/TodosPanel"
 import { loadTerminalsOpen, TerminalDrawer } from "./components/TerminalDrawer"
@@ -40,10 +53,13 @@ import { PrWidget } from "./components/PrWidget"
 import { PrPanel } from "./components/PrPanel"
 import { SidekickPicker } from "./components/SidekickPicker"
 import { BrowserPane } from "./components/BrowserPane"
+import { ArtifactContext } from "./components/ArtifactCard"
 import { ZooWorkspace } from "./components/zoo/ZooWorkspace"
 import { RepoFilesPane } from "./components/RepoFilesPane"
 import { ExternalLinkMenu } from "./components/ExternalLinkMenu"
 import { ApiKeyRequestHost } from "./components/ApiKeyDialog"
+import { SecretRequestHost } from "./components/SecretRequestDialog"
+import { UsageHoldBanner } from "./components/UsageHoldBanner"
 import { ConfirmHost } from "./components/ConfirmDialog"
 import { confirm } from "./lib/confirm"
 import { FileLinkProvider } from "./lib/fileLinkContext"
@@ -74,6 +90,7 @@ import {
   stopDelegateAvailable,
   forkSession, getGoal, getRewindPoints, getScoreboard, getUsage, renameSession, rewindSession, setGoal, shipSession,
   listAllModels,
+  listProviders,
   listRepos,
   listSessions,
   loadConfig,
@@ -89,6 +106,7 @@ import {
   type ModelRow,
   type ModelSelection,
   type Repo,
+  type ProviderRow,
   type SessionSummary,
 } from "./lib/api"
 // `setCacheGuard` is aliased: the local state setter of the same name owns the
@@ -410,7 +428,7 @@ export function App() {
   // a thing you open, not a mode the app remembers for you. The chat column
   // stays MOUNTED behind it so a round-trip cannot cost the reader their scroll
   // position (or a re-attach).
-  const [mainView, setMainView] = useState<"chat" | "home" | "usage" | "zoo" | "evals">("chat")
+  const [mainView, setMainView] = useState<"chat" | "home" | "usage" | "zoo" | "evals" | "personas" | "schedules">("chat")
   // sessionId -> when THIS client first saw the session busy, for Home's
   // elapsed times. Absent = we started watching mid-run and cannot say.
   const [busySince, setBusySince] = useState<ReadonlyMap<string, number>>(new Map())
@@ -425,6 +443,12 @@ export function App() {
   // pins that session only, so its display must survive global refreshes/SSE.
   const [sessionModelSel, setSessionModelSel] = useState<Record<string, ModelSelection>>({})
   const [modelRows, setModelRows] = useState<ModelRow[]>([])
+  const [harnesses, setHarnesses] = useState<HarnessInfo[]>([])
+  const [providerRows, setProviderRows] = useState<ProviderRow[]>([])
+  const [personas, setPersonas] = useState<Persona[]>([])
+  const [personaLoading, setPersonaLoading] = useState(false)
+  const [personaLoadError, setPersonaLoadError] = useState<string>()
+  const [personaReload, setPersonaReload] = useState(0)
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
   const [workspace, setWorkspace] = useState("")
@@ -627,8 +651,14 @@ export function App() {
       // Stamped at request start so a concurrent all-repo refresh (boot) sees
       // the in-flight list as fresh rather than asking a second time.
       repoListFetchedAt.current.set(repoId, Date.now())
-      const list = await listSessions(baseUrl, repoId, repoId === null ? "none" : undefined)
-      if (gen !== repoListGen.current) return list
+      const rows = await listSessions(baseUrl, repoId, repoId === null ? "none" : undefined)
+      if (gen !== repoListGen.current) return rows
+      // The repository-less REST list can omit fields that the shell stream
+      // already published, including lineage and persona assignments.
+      const list = repoId === null ? rows.map((row) => ({
+        ...shellSummaries.current.get(row.sessionId),
+        ...row,
+      })) : rows
       // Authoritative rows (they carry `busy`) — fold them into the shared map
       // so a later streamed row can inherit what only a poll can know.
       shellSummaries.current = absorbAuthoritative(shellSummaries.current, list)
@@ -682,6 +712,7 @@ export function App() {
   })
 
   const live = appMode === "live"
+  const usageHold = live ? sessions.find((row) => row.sessionId === sessionId)?.usageHold : undefined
   const streaming = live ? isStreaming(transcript) || sending : demoStreamingId !== null
   // Server-authoritative: the session row carries the off-the-record flag.
   const incognitoSession =
@@ -693,6 +724,25 @@ export function App() {
     () => (live && sessionId ? (sessionModelSel[sessionId] ?? modelSel) : modelSel),
     [live, sessionId, sessionModelSel, modelSel],
   )
+
+  // ---- Provider sign-in (composer banner + transcript notice) ----
+  // The provider that would ACTUALLY run this session: the effective executor
+  // selection (its own pin when it has one, else the global default), which is
+  // not necessarily the server's "active" provider.
+  const authProvider = live ? (effectiveModelSel?.provider ?? null) : null
+  // A tagged provider-auth error in the attached transcript is the one signal
+  // that must refresh immediately; derived from the existing transcript state
+  // rather than a second subscription.
+  const providerAuthError = useMemo(
+    () => providerAuthErrorSignal(mainItems(transcript), authProvider),
+    [transcript, authProvider],
+  )
+  const providerAuth = useProviderAuthStatus({
+    enabled: live,
+    provider: authProvider,
+    connectionKey: config?.baseUrl ?? null,
+    errorSignal: providerAuthError,
+  })
 
   const uiModels = useMemo(() => {
     if (!live) return MODELS
@@ -772,6 +822,24 @@ export function App() {
     return []
   }, [live, activeRepo, workspace])
 
+  const unreadThreadIds = useMemo(() => {
+    const ids = new Set(unreadDone)
+    for (const row of [...Array.from(repoRows.values()).flat(), ...sessions]) {
+      if (row.unread === true) ids.add(row.sessionId)
+      else if (row.unread === false) ids.delete(row.sessionId)
+    }
+    return ids
+  }, [unreadDone, repoRows, sessions])
+
+  const sidebarPins = useMemo(() => {
+    const pins = new Map(pinnedSessions)
+    for (const row of sessions) {
+      if (row.pinned === true) pins.set(row.sessionId, row.createdAt)
+      else if (row.pinned === false) pins.delete(row.sessionId)
+    }
+    return pins
+  }, [pinnedSessions, sessions])
+
   const threads: Thread[] = useMemo(() => {
     if (!live) return demoThreads
     return sessions.map((s) => {
@@ -793,7 +861,7 @@ export function App() {
             : undefined,
         isActive: s.sessionId === sessionId,
         modelName: modelSelectionToUi(rowSel, modelRows).name,
-        unread: unreadDone.has(s.sessionId) && s.sessionId !== sessionId,
+        unread: unreadThreadIds.has(s.sessionId) && s.sessionId !== sessionId,
       })
       // Prefer repo identity over raw workspace path for project linkage.
       if (activeRepo) t.projectId = `repo:${activeRepo.id}`
@@ -810,7 +878,7 @@ export function App() {
     modelSel,
     modelRows,
     activeRepo,
-    unreadDone,
+    unreadThreadIds,
   ])
 
   // ---- Cold (server-archived) sessions ------------------------------------
@@ -882,6 +950,10 @@ export function App() {
     const out = new Set<string>()
     if (!live) return out
     for (const s of sessions) {
+      if (s.pinned !== undefined) {
+        if (s.settledAt !== undefined) out.add(s.sessionId)
+        continue
+      }
       // Same OR as the `threads` memo above: the shelf must not file a thread
       // into history while a detached delegate is still working on it.
       const busy =
@@ -1064,6 +1136,8 @@ export function App() {
   const liveUsage = live ? transcript.usage : null
   const liveCompacted = live ? transcript.compacted : 0
   const liveQueue = live ? transcript.queue.entries : []
+  const pendingRequests = live ? mainItems(transcript).flatMap((item) =>
+    item.kind === "request" && item.request.status === "pending" ? [item.request] : []) : []
   // Live-only port snapshot: empty in demo/offline mode and on any server that
   // never emits `ports.changed`, which simply hides the header trigger.
   const livePorts = live ? transcript.ports : []
@@ -1607,30 +1681,68 @@ export function App() {
     })
   }, [config, appMode, connectionState, bootSettled])
 
-  // Model catalog for the picker: providers + one request per provider. Loaded
-  // once the boot attach has had its head start, and again on every reconnect.
+  // A dedicated harness probe also covers servers that omit harness metadata
+  // from their provider rows, and providers that currently expose no models.
+  const loadModelCatalog = useCallback(async (baseUrl: string) => {
+    const [providers, detected] = await Promise.all([
+      listProviders(baseUrl),
+      listHarnesses(baseUrl).catch(() => []),
+    ])
+    const byProvider = new Map(detected.map((harness) => [harness.providerId, harness]))
+    for (const provider of providers) {
+      if (isHarnessInfo(provider.harness)) byProvider.set(provider.id, provider.harness)
+    }
+    const readyProviders = providers.map((provider) => {
+      const harness = byProvider.get(provider.id)
+      return harness ? {
+        ...provider,
+        ready: harness.enabled && harness.installed && harness.auth !== "missing",
+      } : provider
+    })
+    return { providers, rows: await listAllModels(baseUrl, readyProviders), harnesses: [...byProvider.values()] }
+  }, [])
+
   useEffect(() => {
     if (!config || appMode !== "live" || connectionState !== "connected" || !bootSettled) return
     let cancelled = false
-    void bootPerf.measure("fetch model catalog", () =>
-      listAllModels(config.baseUrl).catch(() => [] as ModelRow[]),
-    ).then((rows) => {
-      if (!cancelled) setModelRows(rows)
+    void bootPerf.measure("fetch model catalog", () => loadModelCatalog(config.baseUrl)).then((catalog) => {
+      if (!cancelled) {
+        setProviderRows(catalog.providers)
+        setModelRows(catalog.rows)
+        setHarnesses(catalog.harnesses)
+      }
     })
-    return () => {
-      cancelled = true
-    }
-  }, [config, appMode, connectionState, bootSettled])
+    return () => { cancelled = true }
+  }, [config, appMode, connectionState, bootSettled, loadModelCatalog])
 
   /** Refresh current selection + full provider catalogs (picker open / retry). */
   const refreshModels = useCallback(async () => {
     if (!config || appMode !== "live") return
-    const [rows] = await Promise.all([
-      listAllModels(config.baseUrl),
+    const [catalog] = await Promise.all([
+      loadModelCatalog(config.baseUrl),
       hydrateSessionModel(config.baseUrl, sessionIdRef.current),
     ])
-    setModelRows(rows)
-  }, [config, appMode, hydrateSessionModel])
+    setProviderRows(catalog.providers)
+    setModelRows(catalog.rows)
+    setHarnesses(catalog.harnesses)
+  }, [config, appMode, hydrateSessionModel, loadModelCatalog])
+
+  useEffect(() => {
+    if (!config || !live || connectionState !== "connected" || !bootSettled) return
+    let stopped = false
+    setPersonaLoading(true)
+    setPersonaLoadError(undefined)
+    void listPersonas(config.baseUrl).then((items) => {
+      if (!stopped) setPersonas(items)
+    }).catch((error: Error) => {
+      if (!stopped) setPersonaLoadError(error.message)
+    }).finally(() => {
+      if (!stopped) setPersonaLoading(false)
+    })
+    return () => { stopped = true }
+  }, [config, live, connectionState, bootSettled, personaReload])
+
+  const personasById = useMemo(() => new Map(personas.map((persona) => [persona.id, persona])), [personas])
 
   /** Re-read the attached session's complete authoritative config. */
   const refreshAgents = useCallback(async () => {
@@ -2051,6 +2163,31 @@ export function App() {
     [config, repos, openRepoThreads],
   )
 
+  const organizeOnServer = useCallback((id: string, input: ThreadOrganizeInput) => {
+    if (!config) return
+    void organizeSession(config.baseUrl, id, input).catch((err: Error) => setNotice(err.message))
+  }, [config])
+
+  const lastViewedRun = useRef<{ id: string; base: string; activity?: number; running?: boolean } | null>(null)
+  const viewedSummary = sessions.find((row) => row.sessionId === sessionId)
+  useEffect(() => {
+    if (!live || !config || !sessionId || mainView !== "chat") {
+      lastViewedRun.current = null
+      return
+    }
+    const before = lastViewedRun.current
+    const base = config.baseUrl
+    const opening = before?.id !== sessionId || before.base !== base
+    lastViewedRun.current = { id: sessionId, base, activity: viewedSummary?.lastActivity, running: viewedSummary?.running }
+    const finishedWhileViewing = viewedSummary?.unread && !viewedSummary.running &&
+      (before?.running || before?.activity !== viewedSummary.lastActivity)
+    if (opening || finishedWhileViewing) {
+      // Opening acknowledges the thread. Summary changes also catch a run
+      // completing during the view, including fast runs between stream batches.
+      void organizeSession(base, sessionId, { action: "mark_read" }).catch(() => {})
+    }
+  }, [live, config, sessionId, mainView, viewedSummary?.unread, viewedSummary?.running, viewedSummary?.lastActivity])
+
   const handleSelectThread = useCallback(
     (id: string) => {
       // Picking a thread — from the sidebar, the palette or the voice agent —
@@ -2076,7 +2213,11 @@ export function App() {
         setDemoActiveId(id)
         return
       }
-      if (!config || id === sessionId) return
+      if (!config) return
+      if (id === sessionId) {
+        if (sessions.find((row) => row.sessionId === id)?.unread) organizeOnServer(id, { action: "mark_read" })
+        return
+      }
       // Opening a cold row makes it live again on the server, so this repo's
       // cold answer is stale: drop it (and the row) rather than keep showing it
       // under Archived.
@@ -2091,7 +2232,7 @@ export function App() {
       }
       void attachSession(config.baseUrl, id)
     },
-    [live, stopDemoStream, config, sessionId, attachSession],
+    [live, stopDemoStream, config, sessionId, attachSession, sessions, organizeOnServer],
   )
 
   const handleThreadUnreadChange = useCallback(
@@ -2106,6 +2247,10 @@ export function App() {
         )
         return
       }
+      if (sessions.find((row) => row.sessionId === id)?.unread !== undefined) {
+        organizeOnServer(id, { action: unread ? "mark_unread" : "mark_read" })
+        return
+      }
       setUnreadDone((prev) => {
         const alreadyUnread = prev.has(id)
         if (alreadyUnread === unread) return prev
@@ -2115,7 +2260,7 @@ export function App() {
         return next
       })
     },
-    [live],
+    [live, sessions, organizeOnServer],
   )
 
   /** File a thread into history, or pull it back into the working list.
@@ -2132,6 +2277,10 @@ export function App() {
       // one away would be a no-op the user could not explain. The row disables
       // the action; this is the guard behind it.
       if (settled && summary && isSessionBusy(summary)) return
+      if (summary?.pinned !== undefined) {
+        organizeOnServer(id, { action: settled ? "settle" : "unsettle" })
+        return
+      }
       const next = new Map(shelfPins)
       next.set(id, { shelf: settled ? "settled" : "active", at: summary?.lastActivity ?? 0 })
       setShelfPins(next)
@@ -2144,7 +2293,7 @@ export function App() {
         return cleared
       })
     },
-    [live, sessions, shelfPins],
+    [live, sessions, shelfPins, organizeOnServer],
   )
 
   /** Stick a thread to the top of the sidebar, or release it.
@@ -2156,11 +2305,15 @@ export function App() {
   const handleThreadPinnedChange = useCallback(
     (id: string, pinned: boolean) => {
       if (!live) return
+      if (sessions.find((row) => row.sessionId === id)?.pinned !== undefined) {
+        organizeOnServer(id, { action: pinned ? "pin" : "unpin" })
+        return
+      }
       const next = setPin(pinnedSessions, id, pinned, Date.now())
       setPinnedSessions(next)
       savePinnedSessions(next)
     },
-    [live, pinnedSessions],
+    [live, pinnedSessions, sessions, organizeOnServer],
   )
 
   // ---- PR reviews ---------------------------------------------------------
@@ -2243,9 +2396,9 @@ export function App() {
   const activityRepos = useMemo(
     () =>
       live
-        ? buildRepoActivity(repos, repoRows, { unread: unreadDone, now: Date.now() })
+        ? buildRepoActivity(repos, repoRows, { unread: unreadThreadIds, now: Date.now() })
         : [],
-    [live, repos, repoRows, unreadDone],
+    [live, repos, repoRows, unreadThreadIds],
   )
 
   const feedRepos = useMemo<FeedRepo[]>(
@@ -2335,12 +2488,12 @@ export function App() {
   const homeFeed = useMemo(
     () =>
       buildHomeFeed(feedRepos, repoRows, {
-        unread: unreadDone,
+        unread: unreadThreadIds,
         goals: homeGoals,
         busySince,
         now: homeNow,
       }),
-    [feedRepos, repoRows, unreadDone, homeGoals, busySince, homeNow],
+    [feedRepos, repoRows, unreadThreadIds, homeGoals, busySince, homeNow],
   )
 
   /** Jump to any session in any repository from the overview.
@@ -2362,6 +2515,49 @@ export function App() {
     },
     [config, handleSelectRepo, attachSession],
   )
+
+  // Reuse the session-open paths so cross-repo jumps update the tab, unread
+  // state and stream together. Newly created persona homes may not have been
+  // published on the sidebar stream yet.
+  const orchestrationJump = useRef(0)
+  const openOrchestrationSession = useCallback(async (id: string, workspaceHint?: string | null) => {
+    if (!config || !live) return
+    const generation = ++orchestrationJump.current
+    let summary = shellSummaries.current.get(id)
+    const repoFor = (path: string | null | undefined) => repos.find((repo) => repo.path === path)
+    if (!summary && workspaceHint !== null && !repoFor(workspaceHint)) {
+      summary = await findSessionSummary(config.baseUrl, id).catch(() => undefined)
+    }
+    if (generation !== orchestrationJump.current) return
+    const path = summary ? summary.workspace : workspaceHint
+    if (summary?.repositoryScope === "none" || path === null) {
+      setMainView("chat")
+      setUnreadDone((prev) => clearUnreadSession(prev, id))
+      void handleSelectNoRepo(id)
+      return
+    }
+    const repo = repos.find((item) => item.id === summary?.repoId) ?? repoFor(path)
+    if (repo && repo.id !== activeRepoIdRef.current) void handleOpenActivitySession(id, repo.id)
+    else handleSelectThread(id)
+  }, [config, live, repos, handleSelectNoRepo, handleOpenActivitySession, handleSelectThread])
+
+  const orchestration = useMemo(() => live && config ? {
+    baseUrl: config.baseUrl,
+    personas: personasById,
+    openSession: (id: string) => void openOrchestrationSession(id),
+  } : null, [live, config, personasById, openOrchestrationSession])
+
+  const currentSummary = sessions.find((row) => row.sessionId === sessionId)
+  const taskParentId = currentSummary?.parentSessionId
+  const taskParentTitle = taskParentId
+    ? sessions.find((row) => row.sessionId === taskParentId)?.title ?? shellSummaries.current.get(taskParentId)?.title
+    : undefined
+  const taskRevision = useMemo(() => mainItems(transcript).flatMap((item) => item.kind === "task"
+    ? [`${item.task.taskId}:${item.task.status}`]
+    : []).join(","), [transcript])
+  const taskChildrenRevision = useMemo(() => sessions
+    .filter((row) => row.parentSessionId === sessionId)
+    .map((row) => `${row.sessionId}:${row.taskStatus}`).join(","), [sessions, sessionId])
 
   const prSummary = useMemo(() => summarize(prState, Date.now()), [prState])
   const prUnread = hasNewActivity(prState?.fetchedAt ?? null, prLastSeen)
@@ -2611,6 +2807,20 @@ export function App() {
     setSettingsSection(section)
     setSettingsOpen(true)
   }, [])
+
+  /** What a `provider-auth` notice inside the transcript may do: the same login
+   *  flow the composer banner runs, never a second one. */
+  const providerAuthAction = useMemo(
+    () => ({
+      provider: providerAuth.provider,
+      label: providerAuth.label,
+      needsLogin: providerAuth.needsLogin,
+      busy: providerAuth.login?.polling === true,
+      onLogin: providerAuth.logIn,
+      onOpenSettings: () => openSettingsAt("providers"),
+    }),
+    [providerAuth, openSettingsAt],
+  )
 
   /** Apply a saved mode server-side, then re-read the model/provider UI state. */
   const applyModeByName = useCallback(
@@ -3088,11 +3298,14 @@ export function App() {
     { id: "new", label: "New session", hint: "⌘N", group: "Session" },
     { id: "home", label: "Go Home", hint: "⌘0", group: "Session" },
     { id: "zoo", label: "Open The Zoo", group: "Workspace" },
+    ...(live ? [{ id: "personas", label: "Open Personas", group: "Workspace" }] : []),
     { id: "usage", label: "Usage", group: "Session" },
     { id: "scoreboard", label: "Scoreboard", group: "Session" },
     ...repos.map((repo) => ({ id: `repo:${repo.id}`, label: `Switch repo: ${repo.name}`, group: "Repositories" })),
     { id: "scope:chats", label: "Switch to Chats (no repository)", group: "Repositories" },
-    ...sessions.map((session) => ({ id: `session:${session.sessionId}`, label: `Switch session: ${session.title || session.sessionId.slice(0, 8)}`, group: "Sessions" })),
+    ...(live
+      ? sessions.map((session) => ({ id: `session:${session.sessionId}`, label: `Switch session: ${session.title || session.sessionId.slice(0, 8)}`, group: "Sessions" }))
+      : demoThreads.map((thread) => ({ id: `session:${thread.id}`, label: `Switch session: ${thread.title}`, group: "Sessions" }))),
     ...uiModels.map((model) => ({ id: `model:${model.id}`, label: `Switch model: ${model.name}`, group: "Models" })),
     ...["Rename session", "Goal mode", ...(activeRepoId ? ["Fork session", "Rewind to turn", "Ship it"] : [])].map((label) => ({ id: `action:${label}`, label, group: "Session" })),
     ...(activeRepoId ? [{ id: "terminal", label: "Toggle terminal", hint: "Ctrl+`", group: "Workspace" }] : []),
@@ -3100,7 +3313,7 @@ export function App() {
     { id: "browser", label: browserOpen ? "Close browser" : "Open browser", group: "Workspace" },
     { id: "settings", label: "Open Settings", hint: "⌘,", group: "Integration" },
     { id: "onboarding", label: "Run Onboarding", group: "Integration" },
-  ], [repos, sessions, uiModels, browserOpen, activeRepoId])
+  ], [repos, sessions, demoThreads, uiModels, browserOpen, activeRepoId, live])
 
   /** Stable app-action dispatch shared by the palette and the voice agent. */
   const dispatchAppAction = useCallback(
@@ -3142,6 +3355,7 @@ export function App() {
       if (a.id === "new") dispatchAppAction({ type: "new-session" })
       else if (a.id === "home") setMainView("home")
       else if (a.id === "zoo") setMainView("zoo")
+      else if (a.id === "personas") setMainView("personas")
       else if (a.id === "usage") setMainView("usage")
       else if (a.id === "scoreboard") void openStats("scoreboard", "all")
       else if (a.id === "terminal") setTerminalsOpen((value) => !value)
@@ -3328,6 +3542,8 @@ export function App() {
 
   return (
     <TooltipProvider delay={300}>
+      <OrchestrationContext.Provider value={orchestration}>
+      <ArtifactContext.Provider value={{ baseUrl: config?.baseUrl ?? "", colorScheme: resolved }}>
       <div className="shell-chrome chunky-aurora flex h-screen w-screen overflow-hidden">
         {/* Far-left edge: the cross-repository overview. Fixed-position, so it
             sits outside the flex row and never shifts the layout. */}
@@ -3359,15 +3575,20 @@ export function App() {
           usageActive={mainView === "usage"}
           onOpenEvals={live ? () => setMainView("evals") : undefined}
           evalsActive={mainView === "evals"}
+          onOpenPersonas={live ? () => setMainView("personas") : undefined}
+          personasActive={mainView === "personas"}
+          onOpenSchedules={live ? () => setMainView("schedules") : undefined}
+          schedulesActive={mainView === "schedules"}
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
           onRenameThread={(id) => { if (live) { handleSelectThread(id); window.setTimeout(() => void openDialog("rename"), 0) } }}
           onThreadUnreadChange={handleThreadUnreadChange}
-          unreadThreadIds={live ? unreadDone : undefined}
+          unreadThreadIds={live ? unreadThreadIds : undefined}
           settledThreadIds={live ? settledThreadIds : undefined}
           onThreadSettledChange={live ? handleThreadSettledChange : undefined}
-          pinnedThreadIds={live ? pinnedSessions : undefined}
+          pinnedThreadIds={live ? sidebarPins : undefined}
           onThreadPinnedChange={live ? handleThreadPinnedChange : undefined}
+          onOrganizeThread={live ? organizeOnServer : undefined}
           // Server-archived rows for THIS repo, fetched only when the section
           // is opened. Repo-less scope has no cold list, so no opener either.
           coldThreads={coldThreads}
@@ -3396,7 +3617,10 @@ export function App() {
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <ChatTopBar
             repoStatus={live && activeRepoId ? <GitToolbar cwd={gitCwd} /> : null}
-            headerRight={<>{incognitoSession && <span title="This session is off the record — nothing is written to disk." className="flex items-center gap-1 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-1 font-medium text-[11px] text-destructive"><EyeOff className="size-3" />Incognito</span>}{goal && <button type="button" onClick={() => void openDialog("goal")} className="rounded-full border border-primary/30 bg-primary/10 px-2 py-1 text-[11px] font-medium text-primary">Goal · {goal.status}{goal.turns != null ? ` · ${goal.turns} turns` : ""}</button>}<SessionPortsPopover ports={livePorts} /><VoiceButton state={voice.state} active={voice.active} error={voice.error} disabled={!voiceEnabled} onToggle={voice.toggle} apiKeyPromptOpen={voice.apiKeyPromptOpen} onApiKeyPromptOpenChange={voice.setApiKeyPromptOpen} onSubmitApiKey={voice.submitApiKey} /></>}
+            headerRight={<>{live && mainView === "chat" && sessionId && (
+              <SessionTaskLinks key={sessionId} sessionId={sessionId} parentId={taskParentId} parentTitle={taskParentTitle}
+                revision={`${taskRevision}|${taskChildrenRevision}`} />
+            )}{incognitoSession && <span title="This session is off the record — nothing is written to disk." className="flex items-center gap-1 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-1 font-medium text-[11px] text-destructive"><EyeOff className="size-3" />Incognito</span>}{goal && <button type="button" onClick={() => void openDialog("goal")} className="rounded-full border border-primary/30 bg-primary/10 px-2 py-1 text-[11px] font-medium text-primary">Goal · {goal.status}{goal.turns != null ? ` · ${goal.turns} turns` : ""}</button>}<SessionPortsPopover ports={livePorts} /><VoiceButton state={voice.state} active={voice.active} error={voice.error} disabled={!voiceEnabled} onToggle={voice.toggle} apiKeyPromptOpen={voice.apiKeyPromptOpen} onApiKeyPromptOpenChange={voice.setApiKeyPromptOpen} onSubmitApiKey={voice.submitApiKey} /></>}
             theme={resolved}
             onToggleTheme={toggle}
             onRename={() => void openDialog("rename")}
@@ -3440,10 +3664,15 @@ export function App() {
               aria-hidden={mainView !== "chat"}
             >
               {statusBanner}
+              {usageHold && <UsageHoldBanner key={usageHold.sessionId} hold={usageHold} />}
               {/* File paths in assistant prose resolve against the session's
                   own workspace (falling back to the open repo), so clicking
                   `src/a.ts` opens the right checkout. */}
               <FileLinkProvider cwd={gitCwd} enabled={activeRepoId !== null ? undefined : false}>
+                {/* One provider-auth controller for the whole chat: the notice
+                    inside a transcript error and the banner above the composer
+                    drive the same login flow. */}
+                <ProviderAuthProvider value={providerAuthAction}>
                 <ChatView
                   thread={activeThread}
                   streamingId={liveStreamingId}
@@ -3473,6 +3702,7 @@ export function App() {
                       }
                     : {})}
                 />
+                </ProviderAuthProvider>
               </FileLinkProvider>
               {(transcript.background.tasks > 0 || transcript.background.monitors > 0) && <div className="px-5 pb-1 text-center text-[11px] text-muted-foreground">Background: {transcript.background.tasks} task{transcript.background.tasks === 1 ? "" : "s"} · {transcript.background.monitors} monitor{transcript.background.monitors === 1 ? "" : "s"}</div>}
               <TerminalDrawer
@@ -3483,6 +3713,9 @@ export function App() {
                 resolvedTheme={resolved}
               />
               <div className="flex flex-col gap-2">
+                {/* Sign-in trouble on the provider that would run this session:
+                    said here, next to the composer, BEFORE a send fails. */}
+                <ProviderAuthBanner auth={providerAuth} onOpenSettings={() => openSettingsAt("providers")} />
                 {/* Off the recommended pairing? One quiet row back onto it. */}
                 <FireNudge
                   mode={fireMode}
@@ -3492,11 +3725,20 @@ export function App() {
                   onDismiss={dismissFireNudge}
                 />
                 <TodosPanel todos={liveTodos} />
+                {config && pendingRequests.length > 0 && (
+                  <div className="max-h-[45vh] space-y-2 overflow-y-auto">
+                    {pendingRequests.map((request) => (
+                      <RequestCard key={request.id} request={request} onResolve={(id, answers) => resolveRequest(config.baseUrl, id, answers)} />
+                    ))}
+                  </div>
+                )}
                 <QueueChips
                   entries={liveQueue}
                   running={streaming}
                   onSteer={live && config && sessionId ? handleQueueSteer : undefined}
                   onDelete={live && config && sessionId ? handleQueueDelete : undefined}
+                  onEdit={live && config && sessionId ? (entry, text) => editQueuedPrompt(config.baseUrl, sessionId, entry, text) : undefined}
+                  onMove={live && config && sessionId ? (entry, beforeId) => moveQueuedPrompt(config.baseUrl, sessionId, entry, beforeId) : undefined}
                 />
                 <QuickKeys
                   disabled={quickKeysDisabled}
@@ -3517,6 +3759,7 @@ export function App() {
                 <Composer
                 model={uiModel}
                 models={uiModels}
+                harnesses={live ? harnesses : undefined}
                 modelEffort={effectiveModelSel?.effort ?? null}
                 modelSpeed={effectiveModelSel?.speed ?? null}
                 onModelChange={handleModelChange}
@@ -3550,6 +3793,35 @@ export function App() {
                 />
               </div>
             </div>
+            {mainView === "personas" && live && config && (
+              <PersonasView
+                key={config.baseUrl}
+                baseUrl={config.baseUrl}
+                personas={personas}
+                loading={personaLoading}
+                loadError={personaLoadError}
+                onReload={() => setPersonaReload((value) => value + 1)}
+                onChange={(persona) => setPersonas((current) => current.some(({ id }) => id === persona.id)
+                  ? current.map((item) => item.id === persona.id ? persona : item)
+                  : [...current, persona])}
+                onRemove={(id) => setPersonas((current) => current.filter((item) => item.id !== id))}
+                onOpenSession={(id) => void openOrchestrationSession(id)}
+                providers={providerRows}
+                models={modelRows}
+                repos={repos}
+              />
+            )}
+            {mainView === "schedules" && live && config && (
+              <SchedulesView
+                key={config.baseUrl}
+                baseUrl={config.baseUrl}
+                providers={providerRows}
+                models={modelRows}
+                personas={personas}
+                repos={repos}
+                onOpenSession={(id) => void openOrchestrationSession(id)}
+              />
+            )}
             {mainView === "usage" && (
               <UsageView
                 baseUrl={live && config ? config.baseUrl : null}
@@ -3641,7 +3913,10 @@ export function App() {
         {/* The agent asking for a provider API key (lib/apiKeyRequest.ts). At
             the root because the user is looking at the chat when it arrives. */}
         <ApiKeyRequestHost />
-        <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} onRun={runAction} actions={paletteActions} />
+        <SecretRequestHost />
+        <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} onRun={runAction} actions={paletteActions}
+          baseUrl={live && connectionState === "connected" ? config?.baseUrl : undefined}
+          onOpenThread={(hit) => void openOrchestrationSession(hit.sessionId, hit.workspace)} />
         <SettingsCenter
           open={settingsOpen}
           onOpenChange={(open) => {
@@ -3730,6 +4005,8 @@ export function App() {
           <DialogFooter>{dialog !== "stats" && dialog !== "incognito" && <Button onClick={() => void runDialog()} disabled={(dialog === "rewind" && !selectedRewind) || (dialog === "rename" && !dialogText.trim())}>{dialog === "rewind" ? "Confirm restore" : dialog === "goal" ? "Start goal" : dialog === "ship" ? "Ship it" : "Continue"}</Button>}</DialogFooter>
         </DialogPopup></Dialog>
       </div>
+      </ArtifactContext.Provider>
+      </OrchestrationContext.Provider>
     </TooltipProvider>
   )
 }

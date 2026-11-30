@@ -5,6 +5,10 @@ import type {
   GoalStatus,
   ListeningPort,
   MessageEndReason,
+  OrchestrationTask,
+  PendingRequest,
+  PersonaUpdate,
+  PreviewsEvent,
   QueueEntry,
   TodoSnapshot,
   UsageDelta,
@@ -17,6 +21,10 @@ export const MAIN = "main"
 export const PORTS_CHANGED = "ports.changed" satisfies AgentEvent["type"]
 
 export type Item =
+  | { kind: "task"; task: OrchestrationTask }
+  | { kind: "request"; request: PendingRequest }
+  | { kind: "persona-update"; update: PersonaUpdate }
+  | { kind: "artifact"; event: PreviewsEvent }
   | { kind: "user"; text: string; from?: string; interjection?: boolean; imageCount?: number }
   | { kind: "assistant"; text: string; streaming: boolean; endReason?: MessageEndReason }
   | { kind: "reasoning"; text: string; streaming: boolean }
@@ -34,7 +42,15 @@ export type Item =
       output?: string
       progress?: string
     }
-  | { kind: "error"; text: string }
+  | {
+      kind: "error"
+      text: string
+      /** Server tag for an actionable failure. "provider-auth" = the provider's
+       *  sign-in is expired/missing, and `provider` says which one to log back
+       *  into. Absent on older servers, which is an untagged error as before. */
+      code?: "provider-auth"
+      provider?: string
+    }
   | {
       kind: "cache-warning"
       reason: "idle" | "model-switch"
@@ -372,7 +388,17 @@ function reduceItems(items: Item[], ev: AgentEvent): Item[] {
       )
 
     case "error":
-      return [...items, { kind: "error", text: ev.message }]
+      // `code`/`provider` are carried verbatim: this is an ordinary error event
+      // with two extra fields, so replay and compaction keep it unchanged.
+      return [
+        ...items,
+        {
+          kind: "error",
+          text: ev.message,
+          ...(ev.code ? { code: ev.code } : {}),
+          ...(ev.provider ? { provider: ev.provider } : {}),
+        },
+      ]
 
     default:
       return items
@@ -417,6 +443,37 @@ export function reduce(state: TranscriptState, ev: AgentEvent): TranscriptState 
       // item an interrupted/aborted turn left open is closed here.
       return ev.status === "idle" ? settleSettledThreads(next) : next
     }
+
+    case "task.update":
+      return updateThreadItems(state, MAIN, (items) => {
+        const index = items.findIndex((item) => item.kind === "task" && item.task.taskId === ev.task.taskId)
+        if (index < 0) return [...items, { kind: "task", task: ev.task }]
+        const next = [...items]
+        next[index] = { kind: "task", task: ev.task }
+        return next
+      })
+
+    case "persona.update":
+      return updateThreadItems(state, MAIN, (items) =>
+        items.some((item) => item.kind === "persona-update" && item.update.id === ev.update.id)
+          ? items
+          : [...items, { kind: "persona-update", update: ev.update }],
+      )
+
+    case "artifact.html":
+    case "artifact.video":
+      return updateThreadItems(state, MAIN, (items) => {
+        const index = items.findIndex((item) => item.kind === "artifact" && item.event.artifactId === ev.artifactId)
+        if (index < 0) return [...items, { kind: "artifact", event: ev }]
+        const previous = items[index]
+        if (previous?.kind !== "artifact" || previous.event.version >= ev.version) return items
+        const next = [...items]
+        next[index] = { kind: "artifact", event: ev }
+        return next
+      })
+
+    case "harness.session":
+      return state
 
     case "session.rewound":
       // Reattachment/replay is an orchestration concern; keep the reducer pure.
@@ -486,6 +543,13 @@ export function reduce(state: TranscriptState, ev: AgentEvent): TranscriptState 
     case "queue.changed":
       return { ...state, queue: { entries: ev.entries, running: ev.running } }
 
+    case "request.update":
+      return updateThreadItems(state, MAIN, (items) => {
+        const next = { kind: "request" as const, request: ev.request }
+        const index = items.findIndex((item) => item.kind === "request" && item.request.id === ev.request.id)
+        return index < 0 ? [...items, next] : items.map((item, i) => i === index ? next : item)
+      })
+
     case "message.interjection": {
       if (ev.injected) return state
       return updateThreadItems(state, MAIN, (items) => [
@@ -493,6 +557,7 @@ export function reduce(state: TranscriptState, ev: AgentEvent): TranscriptState 
         {
           kind: "user",
           text: ev.text,
+          ...(ev.from ? { from: ev.from } : {}),
           interjection: true,
           ...(ev.imageCount ? { imageCount: ev.imageCount } : {}),
         },

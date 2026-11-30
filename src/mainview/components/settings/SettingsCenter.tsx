@@ -4,12 +4,14 @@ import {
   Cpu,
   Eye,
   GitPullRequest,
+  KeyRound,
   Layers,
   Mic,
   Settings2,
   Smartphone,
   Sparkles,
   UserCog,
+  SquareTerminal,
   Workflow,
   Wrench,
 } from "lucide-react"
@@ -21,11 +23,13 @@ import { ScrollArea } from "../ui/scroll-area"
 import { AdvisorSection, ReviewerSection, SoloAdvisorSection } from "./AgentConfigSection"
 import { CookiesSection } from "./CookiesSection"
 import { GeneralSection } from "./GeneralSection"
+import { HarnessesSection } from "./HarnessesSection"
 import { ModelsSection } from "./ModelsSection"
 import { ModesSection } from "./ModesSection"
 import { PrReviewsSection } from "./PrReviewsSection"
 import { ProvidersSection, type SetupProviderChat } from "./ProvidersSection"
 import { RelaySection } from "./RelaySection"
+import { SecretsSection } from "./SecretsSection"
 import { SidekickSection } from "./SidekickSection"
 import { SkillsSection } from "./SkillsSection"
 import { VoiceSection } from "./VoiceSection"
@@ -33,6 +37,8 @@ import { WorkflowSection } from "./WorkflowSection"
 
 type SectionId =
   | "providers"
+  | "secrets"
+  | "harnesses"
   | "models"
   | "advisor"
   | "reviewer"
@@ -48,6 +54,8 @@ type SectionId =
 
 const NAV: { id: SectionId; label: string; icon: typeof Cpu }[] = [
   { id: "providers", label: "Providers", icon: Boxes },
+  { id: "secrets", label: "Secrets", icon: KeyRound },
+  { id: "harnesses", label: "Harnesses", icon: SquareTerminal },
   { id: "models", label: "Models", icon: Cpu },
   { id: "advisor", label: "Advisor", icon: UserCog },
   { id: "reviewer", label: "Reviewer", icon: Eye },
@@ -97,6 +105,10 @@ function renderSection(
   switch (id) {
     case "providers":
       return <ProvidersSection onSetupProviderChat={onSetupProviderChat} />
+    case "secrets":
+      return <SecretsSection />
+    case "harnesses":
+      return <HarnessesSection baseUrl={connection?.mode === "live" ? connection.baseUrl : undefined} />
     case "models":
       return <ModelsSection />
     case "advisor":
@@ -186,14 +198,14 @@ export function SettingsCenter({
         </header>
 
         <div className="flex min-h-0 flex-1">
-          <nav className="flex w-48 shrink-0 flex-col gap-0.5 border-border/70 border-r bg-muted/20 p-2.5">
+          <nav className="flex w-48 shrink-0 flex-col gap-0.5 overflow-y-auto border-border/70 border-r bg-muted/20 p-2.5">
             {NAV.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => setSection(id)}
                 className={cn(
-                  "flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                  "flex shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
                   section === id
                     ? "bg-sidebar-accent font-medium text-foreground shadow-xs"
                     : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground",

@@ -156,7 +156,22 @@ export function sameSummaryList(
       x.attached !== y.attached ||
       x.running !== y.running ||
       x.busy !== y.busy ||
-      x.incognito !== y.incognito
+      x.incognito !== y.incognito ||
+      x.parentSessionId !== y.parentSessionId ||
+      x.taskId !== y.taskId ||
+      x.taskStatus !== y.taskStatus ||
+      x.hasPendingRequest !== y.hasPendingRequest ||
+      x.usageHold?.resumeAt !== y.usageHold?.resumeAt ||
+      x.usageHold?.attempts !== y.usageHold?.attempts ||
+      x.usageHold?.provider !== y.usageHold?.provider ||
+      x.provider !== y.provider ||
+      x.model !== y.model ||
+      x.personaId !== y.personaId ||
+      x.pinned !== y.pinned ||
+      x.settledAt !== y.settledAt ||
+      x.snoozedUntil !== y.snoozedUntil ||
+      x.unread !== y.unread ||
+      x.userArchived !== y.userArchived
     ) {
       return false
     }

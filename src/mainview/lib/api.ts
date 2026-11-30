@@ -90,6 +90,7 @@ export interface ModelRow {
 }
 
 export interface ProviderRow {
+  harness?: import("@chunky/protocol").HarnessInfo
   id: string
   label: string
   ready: boolean
@@ -112,6 +113,7 @@ const DEFAULT_CONFIG: AppConfig = {
 }
 
 let fetchInstalled = false
+let viteProxyEnabled = false
 // Held separately from the wrapper so re-resolving onto another server can swap
 // the credential without stacking a second fetch wrapper.
 let authToken: string | undefined
@@ -119,12 +121,16 @@ let authToken: string | undefined
 /** Install a once-only fetch wrapper that attaches the bearer token. Never logs it. */
 function installAuthFetch(token?: string): void {
   if (token) authToken = token
-  if (fetchInstalled || !authToken) return
+  if (fetchInstalled || (!authToken && !viteProxyEnabled)) return
   fetchInstalled = true
   const original = globalThis.fetch
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-    const headers = new Headers(init?.headers)
-    if (authToken && !headers.has("Authorization")) {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+    const proxyUrl = viteProxyEnabled ? new URL(url, window.location.href) : undefined
+    if (proxyUrl && proxyUrl.origin === window.location.origin && proxyUrl.pathname.startsWith("/chunky-api/")) {
+      headers.set("X-Chunky-Dev-Request", "1")
+    } else if (authToken && !headers.has("Authorization")) {
       headers.set("Authorization", `Bearer ${authToken}`)
     }
     return original(input, { ...init, headers })
@@ -179,6 +185,8 @@ export async function fetchServerRetiring(baseUrl: string): Promise<boolean> {
 
 
 function withViteProxy(config: AppConfig): AppConfig {
+  viteProxyEnabled = true
+  installAuthFetch()
   return {
     ...config,
     connectionSource: "vite-proxy",
@@ -841,10 +849,10 @@ export async function getSessionDelegates(
   }
 }
 
-async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
+export async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init)
   const body = await res.json().catch(() => ({})) as T & { error?: string }
-  if (!res.ok) throw new Error(body.error || `request failed (${res.status})`)
+  if (!res.ok) throw new Error(body?.error || `request failed (${res.status})`)
   return body
 }
 export const renameSession = (baseUrl: string, id: string, title: string) => jsonRequest<SessionSummary>(baseUrl + ROUTES.renameSession(id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) })
@@ -1065,18 +1073,18 @@ export async function listProviders(baseUrl: string): Promise<ProviderRow[]> {
     const res = await fetch(baseUrl + "/api/providers")
     if (!res.ok) return []
     const body = (await res.json()) as { providers?: ProviderRow[] }
-    return body.providers ?? []
+    return Array.isArray(body?.providers) ? body.providers.filter((row) => typeof row?.id === "string") : []
   } catch {
     return []
   }
 }
 
-export async function listAllModels(baseUrl: string): Promise<ModelRow[]> {
-  const providers = await listProviders(baseUrl)
+export async function listAllModels(baseUrl: string, catalogProviders?: ProviderRow[]): Promise<ModelRow[]> {
+  const providers = catalogProviders ?? await listProviders(baseUrl)
   const groups = await Promise.all(
     providers.map(async (p): Promise<ModelRow[]> => {
       try {
-        const r = await fetch(baseUrl + `/api/providers/${p.id}/models`)
+        const r = await fetch(baseUrl + `/api/providers/${encodeURIComponent(p.id)}/models`)
         if (!r.ok) return []
         const b = (await r.json()) as { models?: ModelRow["model"][] }
         return (b.models ?? []).map((model) => ({ provider: p.id, ready: p.ready, model }))

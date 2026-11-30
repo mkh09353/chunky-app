@@ -1,3 +1,4 @@
+import type { OrchestrationTask, OrchestrationTaskStatus, PendingRequest, PersonaUpdate, PreviewsEvent, UsageHold } from "@chunky/protocol"
 import type { ToolSummary } from "./toolSummary"
 
 export interface Project {
@@ -92,6 +93,10 @@ export interface Message {
   role: Role
   blocks: MessageBlock[]
   model?: string
+  task?: OrchestrationTask
+  request?: PendingRequest
+  personaUpdate?: PersonaUpdate
+  artifact?: PreviewsEvent
   /** Number of image attachments sent with a user message, when known. */
   imageCount?: number
   /** Server-injected message on the user role that no human typed — a detached
@@ -99,6 +104,10 @@ export interface Message {
    *  wire item is still a user item; this only says "render it as a notice,
    *  attributed to `from`", never as a "You" bubble. */
   notice?: { from: string }
+  /** A `provider-auth` error event (the provider's sign-in is expired/missing).
+   *  Rendered as a compact actionable notice with a "Log in" button instead of
+   *  an assistant bubble; `provider` is the provider id to re-authenticate. */
+  providerAuth?: { provider: string }
   /** Optimistic user row: posted, not yet echoed by the server. Renderer-side
    *  presentation only — see lib/pendingSends.ts. */
   sending?: boolean
@@ -130,6 +139,14 @@ export interface Thread {
    *  repository's main checkout (SessionSummary.worktree.path). */
   worktreePath?: string
   number?: number
+  parentSessionId?: string
+  provider?: string
+  taskStatus?: OrchestrationTaskStatus
+  hasPendingRequest?: boolean
+  usageHold?: UsageHold
+  personaId?: string
+  userArchived?: boolean
+  snoozedUntil?: number
   /** Server-archived (cold) row, fetched on demand for the Archived section.
    *  It is sidebar presentation only: cold rows never enter the live session
    *  caches, unread tracking or the palette/voice lists. */

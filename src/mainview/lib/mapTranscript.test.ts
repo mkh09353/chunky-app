@@ -318,3 +318,44 @@ describe("sessionToThread carries git identity without redefining `branch`", () 
     expect(groups.map((g) => g.linked)).toEqual([false, true])
   })
 })
+
+describe("provider-auth errors", () => {
+  test("carry code/provider through the reducer and become an actionable notice", () => {
+    const state = play([
+      {
+        type: "error",
+        code: "provider-auth",
+        provider: "anthropic",
+        message: "Claude: OAuth session expired and could not be refreshed",
+      },
+    ])
+    const item = state.threads[MAIN]!.items[0]!
+    expect(item).toEqual({
+      kind: "error",
+      text: "Claude: OAuth session expired and could not be refreshed",
+      code: "provider-auth",
+      provider: "anthropic",
+    })
+
+    const [message] = itemsToMessages(state.threads[MAIN]!.items)
+    expect(message?.providerAuth).toEqual({ provider: "anthropic" })
+    // The raw message, NOT "**Error:** …" markdown: the notice renders it.
+    expect(message?.blocks[0]?.content).toBe("Claude: OAuth session expired and could not be refreshed")
+  })
+
+  test("an untagged error (older servers) is unchanged", () => {
+    const state = play([{ type: "error", message: "boom" }])
+    expect(state.threads[MAIN]!.items[0]).toEqual({ kind: "error", text: "boom" })
+    const [message] = itemsToMessages(state.threads[MAIN]!.items)
+    expect(message?.providerAuth).toBeUndefined()
+    expect(message?.blocks[0]?.content).toBe("**Error:** boom")
+  })
+
+  test("survives replay unchanged (it is an ordinary error event)", () => {
+    const events: Parameters<typeof play>[0] = [
+      { type: "error", code: "provider-auth", provider: "anthropic", message: "Claude: signed out" },
+    ]
+    expect(play(events).threads[MAIN]!.items).toEqual(play(events).threads[MAIN]!.items)
+    expect(play(events).threads[MAIN]!.items[0]).toMatchObject({ code: "provider-auth" })
+  })
+})
