@@ -2,6 +2,7 @@ import { Ban, Check, GitFork, Loader2, Users, X } from "lucide-react"
 import { createContext, useContext, useEffect, useState } from "react"
 import type { OrchestrationTask, OrchestrationTaskStatus, Persona, PersonaUpdate, SessionTasksResponse } from "@chunky/protocol"
 import { prettyModel, providerLabel } from "~/lib/api"
+import { copyText } from "~/lib/clipboard"
 import { cn } from "~/lib/cn"
 import { harnessLabel } from "~/lib/orchestration"
 import { cancelTask, getThreadTitle, listSessionTasks } from "~/lib/orchestrationApi"
@@ -48,6 +49,8 @@ export function TaskCard({ task }: { task: OrchestrationTask }) {
   const [error, setError] = useState<string | null>(null)
   const current = task.status === "running" && cancelled?.taskId === task.taskId ? cancelled : task
   const result = current.error ?? current.result
+  const output = current.output === undefined ? undefined : JSON.stringify(current.output, null, 2)
+  const [copyStatus, setCopyStatus] = useState<{ output: string; ok: boolean } | null>(null)
 
   async function cancel() {
     if (!context) return
@@ -84,6 +87,19 @@ export function TaskCard({ task }: { task: OrchestrationTask }) {
           <p className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap break-words">{result}</p>
         </details>
       )}
+      {output !== undefined && (
+        <details className="mt-1.5 border-t border-border/70 pt-1.5">
+          <summary className="cursor-pointer text-muted-foreground">Structured output</summary>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={async () => {
+              setCopyStatus({ output, ok: await copyText(output) })
+            }}>Copy JSON</Button>
+            <span role="status" className="text-muted-foreground">{copyStatus?.output === output ? (copyStatus.ok ? "Copied" : "Could not copy") : ""}</span>
+          </div>
+          <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono">{output}</pre>
+        </details>
+      )}
+      {current.outputMissing && <p className="mt-1.5 text-muted-foreground">Structured output missing</p>}
       {error && current.status === "running" && <p role="alert" className="mt-1 text-destructive">{error}</p>}
     </div>
   )
