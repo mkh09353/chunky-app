@@ -141,6 +141,8 @@ export interface Thread {
   provider?: string
   taskStatus?: OrchestrationTaskStatus
   personaId?: string
+  userArchived?: boolean
+  snoozedUntil?: number
   /** Server-archived (cold) row, fetched on demand for the Archived section.
    *  It is sidebar presentation only: cold rows never enter the live session
    *  caches, unread tracking or the palette/voice lists. */

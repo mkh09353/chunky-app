@@ -155,7 +155,8 @@ export function sameRepoRows(
         x.title !== y.title ||
         x.lastActivity !== y.lastActivity ||
         x.running !== y.running ||
-        x.busy !== y.busy
+        x.busy !== y.busy ||
+        x.unread !== y.unread
       ) {
         return false
       }

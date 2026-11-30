@@ -162,7 +162,12 @@ export function sameSummaryList(
       x.taskStatus !== y.taskStatus ||
       x.provider !== y.provider ||
       x.model !== y.model ||
-      x.personaId !== y.personaId
+      x.personaId !== y.personaId ||
+      x.pinned !== y.pinned ||
+      x.settledAt !== y.settledAt ||
+      x.snoozedUntil !== y.snoozedUntil ||
+      x.unread !== y.unread ||
+      x.userArchived !== y.userArchived
     ) {
       return false
     }
