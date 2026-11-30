@@ -1,3 +1,6 @@
+import type { ThreadOrganizeInput } from "@chunky/protocol"
+import { organizeSession } from "./lib/lifecycleApi"
+import { SchedulesView } from "./components/SchedulesView"
 import type { HarnessInfo, Persona } from "@chunky/protocol"
 import { findSessionSummary, isHarnessInfo, listHarnesses, listPersonas } from "./lib/orchestrationApi"
 import { AlertCircle, EyeOff, WifiOff } from "lucide-react"
@@ -420,7 +423,7 @@ export function App() {
   // a thing you open, not a mode the app remembers for you. The chat column
   // stays MOUNTED behind it so a round-trip cannot cost the reader their scroll
   // position (or a re-attach).
-  const [mainView, setMainView] = useState<"chat" | "home" | "usage" | "zoo" | "evals" | "personas">("chat")
+  const [mainView, setMainView] = useState<"chat" | "home" | "usage" | "zoo" | "evals" | "personas" | "schedules">("chat")
   // sessionId -> when THIS client first saw the session busy, for Home's
   // elapsed times. Absent = we started watching mid-run and cannot say.
   const [busySince, setBusySince] = useState<ReadonlyMap<string, number>>(new Map())
@@ -813,6 +816,24 @@ export function App() {
     return []
   }, [live, activeRepo, workspace])
 
+  const unreadThreadIds = useMemo(() => {
+    const ids = new Set(unreadDone)
+    for (const row of [...Array.from(repoRows.values()).flat(), ...sessions]) {
+      if (row.unread === true) ids.add(row.sessionId)
+      else if (row.unread === false) ids.delete(row.sessionId)
+    }
+    return ids
+  }, [unreadDone, repoRows, sessions])
+
+  const sidebarPins = useMemo(() => {
+    const pins = new Map(pinnedSessions)
+    for (const row of sessions) {
+      if (row.pinned === true) pins.set(row.sessionId, row.createdAt)
+      else if (row.pinned === false) pins.delete(row.sessionId)
+    }
+    return pins
+  }, [pinnedSessions, sessions])
+
   const threads: Thread[] = useMemo(() => {
     if (!live) return demoThreads
     return sessions.map((s) => {
@@ -834,7 +855,7 @@ export function App() {
             : undefined,
         isActive: s.sessionId === sessionId,
         modelName: modelSelectionToUi(rowSel, modelRows).name,
-        unread: unreadDone.has(s.sessionId) && s.sessionId !== sessionId,
+        unread: unreadThreadIds.has(s.sessionId) && s.sessionId !== sessionId,
       })
       // Prefer repo identity over raw workspace path for project linkage.
       if (activeRepo) t.projectId = `repo:${activeRepo.id}`
@@ -851,7 +872,7 @@ export function App() {
     modelSel,
     modelRows,
     activeRepo,
-    unreadDone,
+    unreadThreadIds,
   ])
 
   // ---- Cold (server-archived) sessions ------------------------------------
@@ -923,6 +944,10 @@ export function App() {
     const out = new Set<string>()
     if (!live) return out
     for (const s of sessions) {
+      if (s.pinned !== undefined) {
+        if (s.settledAt !== undefined) out.add(s.sessionId)
+        continue
+      }
       // Same OR as the `threads` memo above: the shelf must not file a thread
       // into history while a detached delegate is still working on it.
       const busy =
@@ -2130,6 +2155,31 @@ export function App() {
     [config, repos, openRepoThreads],
   )
 
+  const organizeOnServer = useCallback((id: string, input: ThreadOrganizeInput) => {
+    if (!config) return
+    void organizeSession(config.baseUrl, id, input).catch((err: Error) => setNotice(err.message))
+  }, [config])
+
+  const lastViewedRun = useRef<{ id: string; base: string; activity?: number; running?: boolean } | null>(null)
+  const viewedSummary = sessions.find((row) => row.sessionId === sessionId)
+  useEffect(() => {
+    if (!live || !config || !sessionId || mainView !== "chat") {
+      lastViewedRun.current = null
+      return
+    }
+    const before = lastViewedRun.current
+    const base = config.baseUrl
+    const opening = before?.id !== sessionId || before.base !== base
+    lastViewedRun.current = { id: sessionId, base, activity: viewedSummary?.lastActivity, running: viewedSummary?.running }
+    const finishedWhileViewing = viewedSummary?.unread && !viewedSummary.running &&
+      (before?.running || before?.activity !== viewedSummary.lastActivity)
+    if (opening || finishedWhileViewing) {
+      // Opening acknowledges the thread. Summary changes also catch a run
+      // completing during the view, including fast runs between stream batches.
+      void organizeSession(base, sessionId, { action: "mark_read" }).catch(() => {})
+    }
+  }, [live, config, sessionId, mainView, viewedSummary?.unread, viewedSummary?.running, viewedSummary?.lastActivity])
+
   const handleSelectThread = useCallback(
     (id: string) => {
       // Picking a thread — from the sidebar, the palette or the voice agent —
@@ -2155,7 +2205,11 @@ export function App() {
         setDemoActiveId(id)
         return
       }
-      if (!config || id === sessionId) return
+      if (!config) return
+      if (id === sessionId) {
+        if (sessions.find((row) => row.sessionId === id)?.unread) organizeOnServer(id, { action: "mark_read" })
+        return
+      }
       // Opening a cold row makes it live again on the server, so this repo's
       // cold answer is stale: drop it (and the row) rather than keep showing it
       // under Archived.
@@ -2170,7 +2224,7 @@ export function App() {
       }
       void attachSession(config.baseUrl, id)
     },
-    [live, stopDemoStream, config, sessionId, attachSession],
+    [live, stopDemoStream, config, sessionId, attachSession, sessions, organizeOnServer],
   )
 
   const handleThreadUnreadChange = useCallback(
@@ -2185,6 +2239,10 @@ export function App() {
         )
         return
       }
+      if (sessions.find((row) => row.sessionId === id)?.unread !== undefined) {
+        organizeOnServer(id, { action: unread ? "mark_unread" : "mark_read" })
+        return
+      }
       setUnreadDone((prev) => {
         const alreadyUnread = prev.has(id)
         if (alreadyUnread === unread) return prev
@@ -2194,7 +2252,7 @@ export function App() {
         return next
       })
     },
-    [live],
+    [live, sessions, organizeOnServer],
   )
 
   /** File a thread into history, or pull it back into the working list.
@@ -2211,6 +2269,10 @@ export function App() {
       // one away would be a no-op the user could not explain. The row disables
       // the action; this is the guard behind it.
       if (settled && summary && isSessionBusy(summary)) return
+      if (summary?.pinned !== undefined) {
+        organizeOnServer(id, { action: settled ? "settle" : "unsettle" })
+        return
+      }
       const next = new Map(shelfPins)
       next.set(id, { shelf: settled ? "settled" : "active", at: summary?.lastActivity ?? 0 })
       setShelfPins(next)
@@ -2223,7 +2285,7 @@ export function App() {
         return cleared
       })
     },
-    [live, sessions, shelfPins],
+    [live, sessions, shelfPins, organizeOnServer],
   )
 
   /** Stick a thread to the top of the sidebar, or release it.
@@ -2235,11 +2297,15 @@ export function App() {
   const handleThreadPinnedChange = useCallback(
     (id: string, pinned: boolean) => {
       if (!live) return
+      if (sessions.find((row) => row.sessionId === id)?.pinned !== undefined) {
+        organizeOnServer(id, { action: pinned ? "pin" : "unpin" })
+        return
+      }
       const next = setPin(pinnedSessions, id, pinned, Date.now())
       setPinnedSessions(next)
       savePinnedSessions(next)
     },
-    [live, pinnedSessions],
+    [live, pinnedSessions, sessions, organizeOnServer],
   )
 
   // ---- PR reviews ---------------------------------------------------------
@@ -2322,9 +2388,9 @@ export function App() {
   const activityRepos = useMemo(
     () =>
       live
-        ? buildRepoActivity(repos, repoRows, { unread: unreadDone, now: Date.now() })
+        ? buildRepoActivity(repos, repoRows, { unread: unreadThreadIds, now: Date.now() })
         : [],
-    [live, repos, repoRows, unreadDone],
+    [live, repos, repoRows, unreadThreadIds],
   )
 
   const feedRepos = useMemo<FeedRepo[]>(
@@ -2414,12 +2480,12 @@ export function App() {
   const homeFeed = useMemo(
     () =>
       buildHomeFeed(feedRepos, repoRows, {
-        unread: unreadDone,
+        unread: unreadThreadIds,
         goals: homeGoals,
         busySince,
         now: homeNow,
       }),
-    [feedRepos, repoRows, unreadDone, homeGoals, busySince, homeNow],
+    [feedRepos, repoRows, unreadThreadIds, homeGoals, busySince, homeNow],
   )
 
   /** Jump to any session in any repository from the overview.
@@ -3502,15 +3568,18 @@ export function App() {
           evalsActive={mainView === "evals"}
           onOpenPersonas={live ? () => setMainView("personas") : undefined}
           personasActive={mainView === "personas"}
+          onOpenSchedules={live ? () => setMainView("schedules") : undefined}
+          schedulesActive={mainView === "schedules"}
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
           onRenameThread={(id) => { if (live) { handleSelectThread(id); window.setTimeout(() => void openDialog("rename"), 0) } }}
           onThreadUnreadChange={handleThreadUnreadChange}
-          unreadThreadIds={live ? unreadDone : undefined}
+          unreadThreadIds={live ? unreadThreadIds : undefined}
           settledThreadIds={live ? settledThreadIds : undefined}
           onThreadSettledChange={live ? handleThreadSettledChange : undefined}
-          pinnedThreadIds={live ? pinnedSessions : undefined}
+          pinnedThreadIds={live ? sidebarPins : undefined}
           onThreadPinnedChange={live ? handleThreadPinnedChange : undefined}
+          onOrganizeThread={live ? organizeOnServer : undefined}
           // Server-archived rows for THIS repo, fetched only when the section
           // is opened. Repo-less scope has no cold list, so no opener either.
           coldThreads={coldThreads}
@@ -3721,6 +3790,17 @@ export function App() {
                 providers={providerRows}
                 models={modelRows}
                 repos={repos}
+              />
+            )}
+            {mainView === "schedules" && live && config && (
+              <SchedulesView
+                key={config.baseUrl}
+                baseUrl={config.baseUrl}
+                providers={providerRows}
+                models={modelRows}
+                personas={personas}
+                repos={repos}
+                onOpenSession={(id) => void openOrchestrationSession(id)}
               />
             )}
             {mainView === "usage" && (

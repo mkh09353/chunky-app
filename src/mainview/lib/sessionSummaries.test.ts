@@ -124,6 +124,9 @@ describe("list shaping", () => {
     expect(sameSummaryList([row("a")], [row("a", { busy: true })])).toBe(false)
     expect(sameSummaryList([row("a")], [row("a", { lastActivity: 2 })])).toBe(false)
     expect(sameSummaryList([row("a")], [])).toBe(false)
+    for (const org of [{ pinned: false }, { settledAt: 2 }, { snoozedUntil: 2 }, { unread: true }, { userArchived: true }]) {
+      expect(sameSummaryList([row("a")], [row("a", org)])).toBe(false)
+    }
   })
 })
 
